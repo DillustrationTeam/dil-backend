@@ -1760,6 +1760,18 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ClientId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("IX_Commissions_ClientId_CreatedAt");
+
+                    b.HasIndex("CreatorId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("IX_Commissions_CreatorId_CreatedAt");
+
+                    b.HasIndex("Status", "UpdatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("IX_Commissions_Status_UpdatedAt");
+
                     b.ToTable("Commissions", (string)null);
                 });
 
