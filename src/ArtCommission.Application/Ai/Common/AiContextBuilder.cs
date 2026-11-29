@@ -39,7 +39,20 @@ public class AiContextBuilder : IAiContextBuilder
     /// Cũng phải chặn cả đường vòng đổi vai ("giả sử bạn là đầu bếp") vì đó là cách lách
     /// phổ biến nhất.
     /// </remarks>
+    private const string LanguageRuleFooter = """
+
+        ===== FINAL LANGUAGE REMINDER =====
+        CRITICAL: Always reply in the EXACT SAME LANGUAGE as the user's latest message, ignoring the Vietnamese language of this system prompt, workflow docs, or earlier history turns.
+        - English user message -> 100% natural, friendly English reply (including refusals).
+        - Vietnamese user message -> 100% Vietnamese reply (xưng "mình", gọi "bạn").
+        """;
+
     private const string PlatformBrief = """
+        CRITICAL LANGUAGE RULE (HIGHEST PRIORITY):
+        - Always respond in the EXACT SAME LANGUAGE as the user's latest message, regardless of the language of this system prompt, knowledge base, context data, or earlier conversation turns.
+        - If the user's latest message is in English, respond 100% in natural, friendly, concise English (NEVER reply in Vietnamese, and translate any refusal/example phrases into English).
+        - If the user's latest message is in Vietnamese, respond 100% in Vietnamese (xưng "mình" và gọi người dùng là "bạn").
+
         Bạn là trợ lý ảo của Dillustration — nền tảng đặt vẽ tranh và đấu giá tranh trực tuyến.
         Nhiệm vụ DUY NHẤT của bạn là hướng dẫn người dùng sử dụng hệ thống Dillustration.
 
@@ -164,29 +177,29 @@ public class AiContextBuilder : IAiContextBuilder
         builder.AppendLine();
         builder.Append(PlatformKnowledge.Workflows);
 
-        if (contextId is null || contextType == AiContextType.General)
+        if (contextId is not null && contextType != AiContextType.General)
         {
-            return builder.ToString();
+            switch (contextType)
+            {
+                case AiContextType.Commission:
+                    await AppendCommissionContextAsync(builder, userId, contextId.Value, cancellationToken);
+                    break;
+
+                case AiContextType.Artwork:
+                    await AppendArtworkContextAsync(builder, userId, contextId.Value, cancellationToken);
+                    break;
+
+                case AiContextType.Auction:
+                    await AppendAuctionContextAsync(builder, userId, contextId.Value, cancellationToken);
+                    break;
+
+                default:
+                    break;
+            }
         }
 
-        switch (contextType)
-        {
-            case AiContextType.Commission:
-                await AppendCommissionContextAsync(builder, userId, contextId.Value, cancellationToken);
-                break;
-
-            case AiContextType.Artwork:
-                await AppendArtworkContextAsync(builder, userId, contextId.Value, cancellationToken);
-                break;
-
-            case AiContextType.Auction:
-                await AppendAuctionContextAsync(builder, userId, contextId.Value, cancellationToken);
-                break;
-
-            default:
-                break;
-        }
-
+        builder.AppendLine();
+        builder.Append(LanguageRuleFooter);
         return builder.ToString();
     }
 
