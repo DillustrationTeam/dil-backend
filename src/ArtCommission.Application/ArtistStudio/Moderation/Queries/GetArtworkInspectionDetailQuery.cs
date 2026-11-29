@@ -88,7 +88,7 @@ public class GetArtworkInspectionDetailQueryHandler : IRequestHandler<GetArtwork
             CreatorUsername = artwork.CreatorProfile != null && artwork.CreatorProfile.User != null 
                 ? artwork.CreatorProfile.User.UserName ?? string.Empty 
                 : string.Empty,
-            CreatorAvatarUrl = artwork.CreatorProfile != null ? artwork.CreatorProfile.BannerUrl : null,
+            CreatorAvatarUrl = artwork.CreatorProfile?.User?.AvatarUrl,
 
             Tags = tags
         };
