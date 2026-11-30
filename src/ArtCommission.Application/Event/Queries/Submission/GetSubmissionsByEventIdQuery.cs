@@ -177,13 +177,36 @@ public class GetSubmissionsByEventIdQueryHandler
                     g => g.Key,
                     g => g.ToDictionary(x => x.EventCriteriaId, x => x.Score));
 
+            var myLastGradedAtBySubmission = myCriteriaScores
+                .GroupBy(cs => cs.SubmissionId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Max(x => x.UpdatedAt));
+
+            var reEvalRequestedAtBySubmission = await _db.SubmissionDisputes
+                .AsNoTracking()
+                .Where(d =>
+                    d.SubmissionId.HasValue &&
+                    returnedSubmissionIds.Contains(d.SubmissionId.Value) &&
+                    d.Status == "Resolved" &&
+                    d.Resolution == "RequestReEvaluation" &&
+                    d.ResolvedAt.HasValue)
+                .GroupBy(d => d.SubmissionId!.Value)
+                .Select(g => new { SubmissionId = g.Key, LatestResolvedAt = g.Max(d => d.ResolvedAt!.Value) })
+                .ToDictionaryAsync(x => x.SubmissionId, x => x.LatestResolvedAt, cancellationToken);
+
             for (int i = 0; i < items.Count; i++)
             {
                 if (myScoresBySubmission.TryGetValue(items[i].Id, out var critMap) && critMap.Count > 0)
                 {
+                    bool isReEvaluationOpen =
+                        reEvalRequestedAtBySubmission.TryGetValue(items[i].Id, out var reEvalAt) &&
+                        myLastGradedAtBySubmission.TryGetValue(items[i].Id, out var lastGradedAt) &&
+                        reEvalAt > lastGradedAt;
+
                     items[i] = items[i] with
                     {
-                        CurrentJuryHasGraded = true,
+                        CurrentJuryHasGraded = !isReEvaluationOpen,
                         CurrentJuryScore = critMap.Values.Sum(),
                         CurrentJuryCriteriaScores = critMap
                     };
