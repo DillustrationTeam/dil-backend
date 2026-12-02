@@ -75,7 +75,7 @@ public class GetModerationQueueQueryHandler
                 CreatorProfileId = x.CreatorProfileId,
                 CreatorName = x.CreatorProfile != null ? x.CreatorProfile.DisplayName : "Unknown",
                 CreatorUsername = x.CreatorProfile != null && x.CreatorProfile.User != null ? x.CreatorProfile.User.UserName ?? string.Empty : string.Empty,
-                CreatorAvatarUrl = x.CreatorProfile != null ? x.CreatorProfile.BannerUrl : null,
+                CreatorAvatarUrl = x.CreatorProfile != null && x.CreatorProfile.User != null ? x.CreatorProfile.User.AvatarUrl : null,
                 ImageUrl = x.ImageUrl,
                 ThumbnailUrl = x.ThumbnailUrl,
                 Style = x.Style,
