@@ -11,9 +11,13 @@ using ArtCommission.API.BackgroundWorkers;
 using ArtCommission.API.Common;
 using ArtCommission.API.Hubs;
 using ArtCommission.Application.Ai.Common;
+using ArtCommission.Application.Ai.ReferenceSketch;
 using ArtCommission.Application.ArtTrade.Common;
 using ArtCommission.Application.Auth.Commands.Register;
 using ArtCommission.Application.Auction.Common;
+using ArtCommission.Application.Auction.Risk;
+using ArtCommission.Application.Auction.Risk.Rules;
+using ArtCommission.Application.Auction.Recommendation;
 using ArtCommission.Application.Chat.Common;
 using ArtCommission.Application.Common.Interfaces;
 using ArtCommission.Application.Commission.Interfaces;
@@ -27,6 +31,7 @@ using ArtCommission.Infrastructure.ExternalServices.Cloudinary;
 using ArtCommission.Infrastructure.ExternalServices.Common;
 using ArtCommission.Infrastructure.ExternalServices.Gemini;
 using ArtCommission.Infrastructure.ExternalServices.Google;
+using ArtCommission.Infrastructure.ExternalServices.OpenAi;
 using ArtCommission.Infrastructure.ExternalServices.PayOs;
 using ArtCommission.Infrastructure.ExternalServices.R2;
 using ArtCommission.Infrastructure.ExternalServices.Watermark;
@@ -216,6 +221,24 @@ builder.Services.AddScoped<IAuctionSettlementService, AuctionSettlementService>(
 builder.Services.AddScoped<IAuctionRealtimePublisher, AuctionRealtimePublisher>();
 builder.Services.AddScoped<IAuctionLifecycleNotifier, AuctionLifecycleNotifier>();
 
+// 3g-bis. AI Bid Fraud Detection — rule engine, scorer và 10 rule (hot path + sweep dùng chung)
+builder.Services.AddScoped<AuctionRiskScorer>();
+builder.Services.AddScoped<IRiskEngine, AuctionRiskEngine>();
+builder.Services.AddScoped<IRiskRule, SharedDeviceRule>();
+builder.Services.AddScoped<IRiskRule, SellerLinkedBidderRule>();
+builder.Services.AddScoped<IRiskRule, BidVelocityRule>();
+builder.Services.AddScoped<IRiskRule, BidBurstClusterRule>();
+builder.Services.AddScoped<IRiskRule, PriceJumpRule>();
+builder.Services.AddScoped<IRiskRule, PriceLadderRule>();
+builder.Services.AddScoped<IRiskRule, AutoBidWallRule>();
+builder.Services.AddScoped<IRiskRule, NonPaymentHistoryRule>();
+builder.Services.AddScoped<IRiskRule, WinNoPaymentRateRule>();
+builder.Services.AddScoped<IRiskRule, SelfOutbidLoopRule>();
+builder.Services.AddScoped<IRiskRule, NewAccountBurstRule>();
+
+// 3g-ter. Personalized Auction Recommendation — hồ sơ sở thích dùng chung cho rail gợi ý
+builder.Services.AddScoped<IInterestProfileBuilder, InterestProfileBuilder>();
+
 // 3h. UC43 — Workroom Chat: phân giải phòng, kiểm quyền thành viên & auto-reply
 builder.Services.AddScoped<IChatRoomService, ChatRoomService>();
 builder.Services.AddScoped<ICreatorAutoReplyService, CreatorAutoReplyService>();
@@ -281,7 +304,44 @@ builder.Services.AddScoped<ITranslationClient>(sp => new FallbackTranslationClie
     sp.GetRequiredService<ILogger<FallbackTranslationClient>>()));
 
 builder.Services.AddScoped<IAiContextBuilder, AiContextBuilder>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchEventsTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.GetEventDetailsTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchCreatorsTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchCommissionServicesTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.GetCreatorServicesTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchArtworksTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchArtworkCategoriesTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchAuctionsTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchPublicVouchersTool>();
+builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.GetPlatformConfigValuesTool>();
 builder.Services.AddScoped<IDeadlineRiskPredictor, DeadlineRiskPredictor>();
+
+// 3j-quater. AI phác thảo bố cục reference — OpenAI Images (gpt-image-1-mini).
+// Key lấy từ biến môi trường OpenAi__ApiKey hoặc User Secrets; KHÔNG để trong appsettings.json.
+// Không cấu hình key ⇒ dùng FakeAiImageClient (dev/e2e/demo), không gọi OpenAI thật.
+builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.SectionName));
+
+var openAiApiKey = builder.Configuration[$"{OpenAiOptions.SectionName}:ApiKey"];
+
+if (!string.IsNullOrWhiteSpace(openAiApiKey))
+{
+    builder.Services.AddHttpClient<OpenAiImageClient>(client =>
+    {
+        var timeoutSeconds = builder.Configuration.GetValue<int?>($"{OpenAiOptions.SectionName}:TimeoutSeconds") ?? 90;
+        client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+    });
+    builder.Services.AddScoped<IAiImageClient, OpenAiImageClient>();
+}
+else
+{
+    builder.Services.AddScoped<IAiImageClient, FakeAiImageClient>();
+}
+
+builder.Services.AddScoped<ReferenceSketchPromptService>();
+builder.Services.AddScoped<ArtCommission.Infrastructure.Services.ReferenceSketchImageProtector>();
+builder.Services.AddScoped<IReferenceSketchGenerationJob, ReferenceSketchGenerationJob>();
+builder.Services.AddScoped<IReferenceSketchGenerationQueue, HangfireReferenceSketchGenerationQueue>();
+builder.Services.AddScoped<IReferenceSketchProgressPublisher, SignalRReferenceSketchProgressPublisher>();
 
 // 3k. UC51 — Creator Revenue Analytics: đọc sổ cái ví
 builder.Services.AddScoped<IRevenueQueryService, RevenueQueryService>();
@@ -520,6 +580,12 @@ builder.Services.AddRateLimiter(options => {
     options.AddPolicy("artwork-ai", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 6, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("ai-reference", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("ai-layout-hint", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 var app = builder.Build();
 
@@ -592,6 +658,14 @@ if (!isDocumentGeneration)
             "milestone-auto-accept",
             job => job.RunAsync(CancellationToken.None),
             Cron.Minutely);
+        recurringJobManager.AddOrUpdate<AiReferenceTempCleanupJob>(
+            "ai-reference-temp-cleanup",
+            job => job.RunAsync(CancellationToken.None),
+            Cron.Hourly);
+        recurringJobManager.AddOrUpdate<AuctionRiskSweepJob>(
+            "auction-risk-sweep",
+            job => job.RunAsync(CancellationToken.None),
+            Cron.MinuteInterval(5));
     }
     catch (Exception ex)
     {
