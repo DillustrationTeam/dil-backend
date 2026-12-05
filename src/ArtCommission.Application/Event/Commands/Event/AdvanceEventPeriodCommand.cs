@@ -37,100 +37,184 @@ public class AdvanceEventPeriodCommandHandler
         }
 
         var now = DateTimeOffset.UtcNow;
-        var target = request.TargetPeriod?.Trim().ToLowerInvariant();
+
+        if (platformEvent.Status == EventStatus.Draft)
+        {
+            return (false, null, ["Không thể chuyển giai đoạn khi sự kiện đang ở trạng thái Nháp (Draft)."], string.Empty);
+        }
 
         string currentPhase;
-        if (platformEvent.Status == EventStatus.Ended)
+        string nextPhase;
+        if (platformEvent.Status == EventStatus.Ended || now > platformEvent.VotingEndAt)
         {
             currentPhase = "Ended";
+            nextPhase = "Ended";
         }
         else if (now < platformEvent.SubmissionStartAt)
         {
             currentPhase = "Upcoming";
+            nextPhase = "Submission";
         }
         else if (now <= platformEvent.SubmissionEndAt)
         {
             currentPhase = "Submission";
+            nextPhase = "Judging";
+        }
+        else if (now < platformEvent.JudgingStartAt)
+        {
+            currentPhase = "Submission";
+            nextPhase = "Judging";
         }
         else if (now <= platformEvent.JudgingEndAt)
         {
             currentPhase = "Judging";
+            nextPhase = "Voting";
         }
-        else if (now <= platformEvent.VotingEndAt)
+        else if (now < platformEvent.VotingStartAt)
         {
-            currentPhase = "Voting";
+            currentPhase = "Judging";
+            nextPhase = "Voting";
         }
         else
         {
-            currentPhase = "Ended";
+            currentPhase = "Voting";
+            nextPhase = "Ended";
         }
 
-        string nextPhase = target switch
+        if (currentPhase == "Ended")
         {
-            "submission" or "open" => "Submission",
-            "judging" => "Judging",
-            "voting" => "Voting",
-            "ended" or "announcement" or "concluded" => "Ended",
-            _ => currentPhase switch
+            return (false, null, ["Sự kiện đã kết thúc, không thể chuyển tiếp giai đoạn."], string.Empty);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.TargetPeriod))
+        {
+            var normalizedTarget = request.TargetPeriod.Trim().ToLowerInvariant() switch
             {
-                "Upcoming" or "Draft" => "Submission",
-                "Submission" => "Judging",
-                "Judging" => "Voting",
-                "Voting" => "Ended",
-                _ => "Submission" // Wrap around from Ended to Submission for continuous testing
+                "submission" or "open" => "Submission",
+                "judging" => "Judging",
+                "voting" => "Voting",
+                "ended" or "announcement" or "concluded" => "Ended",
+                _ => null
+            };
+
+            if (normalizedTarget == null || normalizedTarget != nextPhase)
+            {
+                return (false, null, [$"Chỉ hỗ trợ chuyển tiến từng giai đoạn kế tiếp ({currentPhase} → {nextPhase})."], string.Empty);
             }
-        };
+        }
 
         string message;
         switch (nextPhase)
         {
             case "Submission":
                 platformEvent.Status = EventStatus.Open;
-                platformEvent.SubmissionStartAt = now.AddDays(-1);
-                platformEvent.SubmissionEndAt = now.AddDays(7);
-                platformEvent.JudgingStartAt = platformEvent.SubmissionEndAt.AddHours(1);
-                platformEvent.JudgingEndAt = platformEvent.JudgingStartAt.AddDays(5);
-                platformEvent.VotingStartAt = platformEvent.JudgingEndAt.AddHours(1);
-                platformEvent.VotingEndAt = platformEvent.VotingStartAt.AddDays(3);
-                platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
-                message = "Đã chuyển sự kiện sang giai đoạn Nhận bài thi (Submission).";
+                platformEvent.SubmissionStartAt = now;
+                if (platformEvent.SubmissionEndAt <= now)
+                {
+                    platformEvent.SubmissionEndAt = now.AddDays(7);
+                }
+                if (platformEvent.JudgingStartAt <= platformEvent.SubmissionEndAt)
+                {
+                    platformEvent.JudgingStartAt = platformEvent.SubmissionEndAt.AddHours(1);
+                }
+                if (platformEvent.JudgingEndAt <= platformEvent.JudgingStartAt)
+                {
+                    platformEvent.JudgingEndAt = platformEvent.JudgingStartAt.AddDays(5);
+                }
+                if (platformEvent.VotingStartAt <= platformEvent.JudgingEndAt)
+                {
+                    platformEvent.VotingStartAt = platformEvent.JudgingEndAt.AddHours(1);
+                }
+                if (platformEvent.VotingEndAt <= platformEvent.VotingStartAt)
+                {
+                    platformEvent.VotingEndAt = platformEvent.VotingStartAt.AddDays(3);
+                }
+                if (platformEvent.ResultAnnouncementAt <= platformEvent.VotingEndAt)
+                {
+                    platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
+                }
+                message = "Đã mở cổng nhận bài thi (Submission) cho sự kiện.";
                 break;
 
             case "Judging":
                 platformEvent.Status = EventStatus.Judging;
-                platformEvent.SubmissionStartAt = now.AddDays(-10);
-                platformEvent.SubmissionEndAt = now.AddDays(-3);
-                platformEvent.JudgingStartAt = now.AddDays(-2);
-                platformEvent.JudgingEndAt = now.AddDays(5);
-                platformEvent.VotingStartAt = platformEvent.JudgingEndAt.AddHours(1);
-                platformEvent.VotingEndAt = platformEvent.VotingStartAt.AddDays(3);
-                platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
-                message = "Đã kết thúc nhận bài và chuyển sự kiện sang giai đoạn Ban giám khảo chấm điểm (Judging).";
+                platformEvent.SubmissionEndAt = now;
+                platformEvent.JudgingStartAt = now;
+                if (platformEvent.JudgingEndAt <= now)
+                {
+                    platformEvent.JudgingEndAt = now.AddDays(5);
+                }
+                if (platformEvent.VotingStartAt <= platformEvent.JudgingEndAt)
+                {
+                    platformEvent.VotingStartAt = platformEvent.JudgingEndAt.AddHours(1);
+                }
+                if (platformEvent.VotingEndAt <= platformEvent.VotingStartAt)
+                {
+                    platformEvent.VotingEndAt = platformEvent.VotingStartAt.AddDays(3);
+                }
+                if (platformEvent.ResultAnnouncementAt <= platformEvent.VotingEndAt)
+                {
+                    platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
+                }
+                message = "Đã đóng nhận bài và chuyển sang giai đoạn Ban giám khảo chấm điểm (Judging).";
                 break;
 
             case "Voting":
+                if (now < platformEvent.JudgingEndAt && !platformEvent.IsHeadJurySignedOff)
+                {
+                    var activeJuryIds = await _db.Juries.AsNoTracking()
+                        .Where(j => j.EventId == request.EventId && !j.IsDeleted)
+                        .Select(j => j.Id)
+                        .ToListAsync(cancellationToken);
+
+                    var activeSubmissionIds = platformEvent.Submissions
+                        .Where(s => !s.IsDisqualified)
+                        .Select(s => s.Id)
+                        .ToList();
+
+                    if (activeJuryIds.Count > 0 && activeSubmissionIds.Count > 0)
+                    {
+                        var scoredPairs = await _db.CriteriaScores.AsNoTracking()
+                            .Where(cs => activeSubmissionIds.Contains(cs.SubmissionId) && activeJuryIds.Contains(cs.GradedByJuryId))
+                            .Select(cs => new { cs.GradedByJuryId, cs.SubmissionId })
+                            .Distinct()
+                            .ToListAsync(cancellationToken);
+
+                        var completedJuryCount = activeJuryIds.Count(jId =>
+                            scoredPairs.Count(p => p.GradedByJuryId == jId) >= activeSubmissionIds.Count);
+
+                        if (completedJuryCount < activeJuryIds.Count)
+                        {
+                            return (
+                                false,
+                                null,
+                                [$"Không thể đóng giai đoạn Chấm điểm sớm khi Ban giám khảo chưa hoàn tất chấm toàn bộ bài thi ({completedJuryCount}/{activeJuryIds.Count} giám khảo đã hoàn tất)."],
+                                string.Empty
+                            );
+                        }
+                    }
+                }
+
                 platformEvent.Status = EventStatus.Open;
-                platformEvent.SubmissionStartAt = now.AddDays(-15);
-                platformEvent.SubmissionEndAt = now.AddDays(-8);
-                platformEvent.JudgingStartAt = now.AddDays(-7);
-                platformEvent.JudgingEndAt = now.AddDays(-2);
-                platformEvent.VotingStartAt = now.AddDays(-1);
-                platformEvent.VotingEndAt = now.AddDays(5);
-                platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
-                message = "Đã kết thúc chấm điểm và chuyển sự kiện sang giai đoạn Bình chọn cộng đồng (Voting).";
+                platformEvent.JudgingEndAt = now;
+                platformEvent.VotingStartAt = now;
+                if (platformEvent.VotingEndAt <= now)
+                {
+                    platformEvent.VotingEndAt = now.AddDays(3);
+                }
+                if (platformEvent.ResultAnnouncementAt <= platformEvent.VotingEndAt)
+                {
+                    platformEvent.ResultAnnouncementAt = platformEvent.VotingEndAt.AddHours(1);
+                }
+                message = "Đã hoàn tất chấm điểm và chuyển sang giai đoạn Bình chọn cộng đồng (Voting).";
                 break;
 
             case "Ended":
             default:
                 platformEvent.Status = EventStatus.Ended;
-                platformEvent.SubmissionStartAt = now.AddDays(-20);
-                platformEvent.SubmissionEndAt = now.AddDays(-13);
-                platformEvent.JudgingStartAt = now.AddDays(-12);
-                platformEvent.JudgingEndAt = now.AddDays(-7);
-                platformEvent.VotingStartAt = now.AddDays(-6);
-                platformEvent.VotingEndAt = now.AddDays(-2);
-                platformEvent.ResultAnnouncementAt = now.AddDays(-1);
-                message = "Đã kết thúc bình chọn và công bố kết quả chung cuộc của sự kiện (Ended).";
+                platformEvent.VotingEndAt = now;
+                platformEvent.ResultAnnouncementAt = now;
+                message = "Đã kết thúc bình chọn và công bố kết quả sự kiện (Ended).";
                 break;
         }
 
