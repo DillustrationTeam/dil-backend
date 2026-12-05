@@ -138,7 +138,14 @@ public class AdvanceEventPeriodCommandHandler
 
             case "Judging":
                 platformEvent.Status = EventStatus.Judging;
-                platformEvent.SubmissionEndAt = now;
+                if (platformEvent.SubmissionEndAt >= now)
+                {
+                    platformEvent.SubmissionEndAt = now.AddSeconds(-1);
+                }
+                if (platformEvent.SubmissionStartAt >= platformEvent.SubmissionEndAt)
+                {
+                    platformEvent.SubmissionStartAt = platformEvent.SubmissionEndAt.AddSeconds(-1);
+                }
                 platformEvent.JudgingStartAt = now;
                 if (platformEvent.JudgingEndAt <= now)
                 {
@@ -196,7 +203,22 @@ public class AdvanceEventPeriodCommandHandler
                 }
 
                 platformEvent.Status = EventStatus.Open;
-                platformEvent.JudgingEndAt = now;
+                if (platformEvent.JudgingEndAt >= now)
+                {
+                    platformEvent.JudgingEndAt = now.AddSeconds(-1);
+                }
+                if (platformEvent.JudgingStartAt >= platformEvent.JudgingEndAt)
+                {
+                    platformEvent.JudgingStartAt = platformEvent.JudgingEndAt.AddSeconds(-1);
+                }
+                if (platformEvent.SubmissionEndAt >= platformEvent.JudgingStartAt)
+                {
+                    platformEvent.SubmissionEndAt = platformEvent.JudgingStartAt.AddSeconds(-1);
+                }
+                if (platformEvent.SubmissionStartAt >= platformEvent.SubmissionEndAt)
+                {
+                    platformEvent.SubmissionStartAt = platformEvent.SubmissionEndAt.AddSeconds(-1);
+                }
                 platformEvent.VotingStartAt = now;
                 if (platformEvent.VotingEndAt <= now)
                 {
@@ -212,7 +234,30 @@ public class AdvanceEventPeriodCommandHandler
             case "Ended":
             default:
                 platformEvent.Status = EventStatus.Ended;
-                platformEvent.VotingEndAt = now;
+                if (platformEvent.VotingEndAt >= now)
+                {
+                    platformEvent.VotingEndAt = now.AddSeconds(-1);
+                }
+                if (platformEvent.VotingStartAt >= platformEvent.VotingEndAt)
+                {
+                    platformEvent.VotingStartAt = platformEvent.VotingEndAt.AddSeconds(-1);
+                }
+                if (platformEvent.JudgingEndAt >= platformEvent.VotingStartAt)
+                {
+                    platformEvent.JudgingEndAt = platformEvent.VotingStartAt.AddSeconds(-1);
+                }
+                if (platformEvent.JudgingStartAt >= platformEvent.JudgingEndAt)
+                {
+                    platformEvent.JudgingStartAt = platformEvent.JudgingEndAt.AddSeconds(-1);
+                }
+                if (platformEvent.SubmissionEndAt >= platformEvent.JudgingStartAt)
+                {
+                    platformEvent.SubmissionEndAt = platformEvent.JudgingStartAt.AddSeconds(-1);
+                }
+                if (platformEvent.SubmissionStartAt >= platformEvent.SubmissionEndAt)
+                {
+                    platformEvent.SubmissionStartAt = platformEvent.SubmissionEndAt.AddSeconds(-1);
+                }
                 platformEvent.ResultAnnouncementAt = now;
                 message = "Đã kết thúc bình chọn và công bố kết quả sự kiện (Ended).";
                 break;
