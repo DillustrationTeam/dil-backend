@@ -764,8 +764,7 @@ public class EventsController : ApiControllerBase
     }
 
     /// <summary>
-    /// [Demo/Testing] Kết thúc giai đoạn hiện tại hoặc chuyển sang giai đoạn kế tiếp cho sự kiện.
-    /// Hỗ trợ kiểm thử từng giai đoạn (Submission -> Judging -> Voting -> Ended).
+    /// Chuyển sự kiện tiến lên đúng 1 giai đoạn kế tiếp (Upcoming -> Submission -> Judging -> Voting -> Ended).
     /// </summary>
     [HttpPost("{id:guid}/advance-period")]
     [HttpPost("{id:guid}/end-period")]
