@@ -319,7 +319,7 @@ builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.SearchPub
 builder.Services.AddScoped<IAiTool, ArtCommission.Application.Ai.Tools.GetPlatformConfigValuesTool>();
 builder.Services.AddScoped<IDeadlineRiskPredictor, DeadlineRiskPredictor>();
 
-// 3j-quater. AI phác thảo bố cục reference — OpenAI Images (gpt-image-1-mini).
+// 3j-quater. AI phác thảo bố cục reference — OpenAI Images (mặc định gpt-image-2.6-flare).
 // Key lấy từ biến môi trường OpenAi__ApiKey hoặc User Secrets; KHÔNG để trong appsettings.json.
 // Không cấu hình key ⇒ dùng FakeAiImageClient (dev/e2e/demo), không gọi OpenAI thật.
 builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.SectionName));
