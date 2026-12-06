@@ -11,8 +11,21 @@ public class GeminiOptions
 {
     public const string SectionName = "Gemini";
 
-    /// <summary>Khoá API Google AI Studio (dạng AIza...).</summary>
+    /// <summary>
+    /// Khoá API Google AI Studio (dạng AIza...).
+    /// Hỗ trợ truyền 1 key đơn HOẶC nhiều key phân tách bằng dấu phẩy/chấm phẩy (VD: "AIzaKey1,AIzaKey2,AIzaKey3")
+    /// để tự động xoay vòng chia tải và né lỗi 429 Rate Limit của gói Free.
+    /// </summary>
     public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>Danh sách nhiều khoá API khai báo dạng mảng cấu hình (Gemini:ApiKeys:0, ...).</summary>
+    public List<string> ApiKeys { get; set; } = [];
+
+    /// <summary>Chuỗi nhiều khoá API phân tách bằng dấu phẩy từ biến môi trường (Gemini__ApiKeysCsv).</summary>
+    public string ApiKeysCsv { get; set; } = string.Empty;
+
+    /// <summary>Thời gian tạm nghỉ (giây) của 1 key sau khi chạm trần 429 trước khi đưa lại vào vòng xoay.</summary>
+    public int RateLimitCooldownSeconds { get; set; } = 60;
 
     /// <summary>Model dùng cho chatbot và dịch. Mặc định theo phân công: 3.5 Flash Lite.</summary>
     public string Model { get; set; } = "gemini-3.5-flash-lite";
@@ -66,5 +79,37 @@ public class GeminiOptions
     /// <summary>Nhiệt độ. Thấp để câu trả lời ổn định, ít bịa.</summary>
     public double Temperature { get; set; } = 0.4;
 
-    public bool IsConfigured => !string.IsNullOrWhiteSpace(ApiKey);
+    public IReadOnlyList<string> ResolveApiKeys()
+    {
+        var rawSources = new List<string?> { ApiKeysCsv, ApiKey };
+        if (ApiKeys is { Count: > 0 })
+        {
+            rawSources.AddRange(ApiKeys);
+        }
+
+        var resolved = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var raw in rawSources)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var parts = raw.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var part in parts)
+            {
+                var cleaned = part.Trim().Trim('"', '\'');
+                if (!string.IsNullOrWhiteSpace(cleaned) && seen.Add(cleaned))
+                {
+                    resolved.Add(cleaned);
+                }
+            }
+        }
+
+        return resolved;
+    }
+
+    public bool IsConfigured => ResolveApiKeys().Count > 0;
 }

@@ -88,7 +88,8 @@ if (!isGeneratingOpenApi && !hasExplicitServerUrls)
 var geminiApiKeyFromEnv = ReadGeminiApiKeyFromEnvFile(builder.Environment.ContentRootPath);
 
 if (!string.IsNullOrWhiteSpace(geminiApiKeyFromEnv)
-    && string.IsNullOrWhiteSpace(builder.Configuration[$"{GeminiOptions.SectionName}:ApiKey"]))
+    && string.IsNullOrWhiteSpace(builder.Configuration[$"{GeminiOptions.SectionName}:ApiKey"])
+    && string.IsNullOrWhiteSpace(builder.Configuration[$"{GeminiOptions.SectionName}:ApiKeysCsv"]))
 {
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
     {
@@ -262,8 +263,9 @@ builder.Services.PostConfigure<StorageOptions>(options =>
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 
 // 3j. UC44/UC46 — AI Assistant dùng Google AI Studio (Gemini)
-// Key lấy từ biến môi trường Gemini__ApiKey hoặc User Secrets; KHÔNG để trong appsettings.json.
+// Key lấy từ biến môi trường Gemini__ApiKey (hỗ trợ nhiều key cách nhau dấu phẩy) hoặc User Secrets.
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.AddSingleton<GeminiApiKeyPool>();
 
 // Một instance GeminiAiClient phục vụ CẢ chatbot và dịch tin nhắn: cùng một endpoint,
 // cùng một key. Đăng ký typed client để HttpClient được quản lý vòng đời đúng cách.
@@ -791,7 +793,6 @@ app.Run();
 /// </summary>
 static string? ReadGeminiApiKeyFromEnvFile(string startDirectory)
 {
-    const string keyName = "Gemini-Ai-Key";
     const int maxDepth = 6;
 
     var directory = new DirectoryInfo(startDirectory);
@@ -802,6 +803,7 @@ static string? ReadGeminiApiKeyFromEnvFile(string startDirectory)
 
         if (File.Exists(candidate))
         {
+            var collected = new List<string>();
             foreach (var rawLine in File.ReadAllLines(candidate))
             {
                 var line = rawLine.Trim();
@@ -818,13 +820,24 @@ static string? ReadGeminiApiKeyFromEnvFile(string startDirectory)
                 }
 
                 var name = line[..separator].Trim();
-                if (!string.Equals(name, keyName, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(name, "Gemini-Ai-Key", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "Gemini-Ai-Keys", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "GEMINI_API_KEYS", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "GEMINI_API_KEY", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
                 var value = line[(separator + 1)..].Trim().Trim('"', '\'');
-                return string.IsNullOrWhiteSpace(value) ? null : value;
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    collected.Add(value);
+                }
+            }
+
+            if (collected.Count > 0)
+            {
+                return string.Join(',', collected);
             }
         }
 

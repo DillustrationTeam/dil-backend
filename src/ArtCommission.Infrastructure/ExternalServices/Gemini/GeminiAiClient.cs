@@ -24,6 +24,7 @@ public class GeminiAiClient : IAiChatClient, ITranslationClient
     private readonly HttpClient _httpClient;
     private readonly GeminiOptions _options;
     private readonly ILogger<GeminiAiClient> _logger;
+    private readonly GeminiApiKeyPool _keyPool;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -39,11 +40,13 @@ public class GeminiAiClient : IAiChatClient, ITranslationClient
     public GeminiAiClient(
         HttpClient httpClient,
         IOptions<GeminiOptions> options,
-        ILogger<GeminiAiClient> logger)
+        ILogger<GeminiAiClient> logger,
+        GeminiApiKeyPool? keyPool = null)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _logger = logger;
+        _keyPool = keyPool ?? new GeminiApiKeyPool(options);
     }
 
     public Task<AiCompletionResult> CompleteAsync(
@@ -346,91 +349,126 @@ public class GeminiAiClient : IAiChatClient, ITranslationClient
 
             for (var attempt = 1; attempt <= MaxAttempts; attempt++)
             {
-                try
+                var orderedKeys = _keyPool.GetOrderedKeys();
+                var skipToNextModel = false;
+
+                for (var keyIndex = 0; keyIndex < orderedKeys.Count; keyIndex++)
                 {
-                    var url = $"{_options.BaseUrl.TrimEnd('/')}/models/{model}:generateContent";
+                    var apiKey = orderedKeys[keyIndex];
 
-                    using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                    try
                     {
-                        // Key đi qua header, KHÔNG nhét vào query-string: query-string
-                        // lọt vào log truy cập của proxy/App Service.
-                        Content = JsonContent.Create(payload, options: SerializerOptions)
-                    };
-                    request.Headers.Add("x-goog-api-key", _options.ApiKey);
+                        var url = $"{_options.BaseUrl.TrimEnd('/')}/models/{model}:generateContent";
 
-                    using var response = await _httpClient.SendAsync(request, cancellationToken);
-
-                    if (response.IsSuccessStatusCode)
-                    {
-                        var (parsed, parseError) = await DeserializeSuccessAsync(response, cancellationToken);
-                        if (parsed is not null)
+                        using var request = new HttpRequestMessage(HttpMethod.Post, url)
                         {
-                            var parts = parsed.Candidates?.FirstOrDefault()?.Content?.Parts;
-                            var hasUsablePart = parts is not null && parts.Any(p =>
-                                !string.IsNullOrWhiteSpace(p.Text) || p.FunctionCall is not null);
+                            // Key đi qua header, KHÔNG nhét vào query-string: query-string
+                            // lọt vào log truy cập của proxy/App Service.
+                            Content = JsonContent.Create(payload, options: SerializerOptions)
+                        };
+                        request.Headers.Add("x-goog-api-key", apiKey);
 
-                            if (hasUsablePart)
+                        using var response = await _httpClient.SendAsync(request, cancellationToken);
+
+                        if (response.IsSuccessStatusCode)
+                        {
+                            _keyPool.MarkHealthy(apiKey);
+                            var (parsed, parseError) = await DeserializeSuccessAsync(response, cancellationToken);
+                            if (parsed is not null)
                             {
-                                return (true, parsed, model, null);
+                                var parts = parsed.Candidates?.FirstOrDefault()?.Content?.Parts;
+                                var hasUsablePart = parts is not null && parts.Any(p =>
+                                    !string.IsNullOrWhiteSpace(p.Text) || p.FunctionCall is not null);
+
+                                if (hasUsablePart)
+                                {
+                                    return (true, parsed, model, null);
+                                }
+
+                                lastError = FormatEmptyContentReason(parsed);
+                                _logger.LogWarning("Gemini không có nội dung: {Reason}", lastError);
+                            }
+                            else
+                            {
+                                lastError = parseError ?? $"Model {model} không trả nội dung.";
                             }
 
-                            lastError = FormatEmptyContentReason(parsed);
-                            _logger.LogWarning("Gemini không có nội dung: {Reason}", lastError);
+                            _logger.LogWarning(
+                                "Model {Model} trả về nhưng không có nội dung: {Error}", model, lastError);
+
+                            skipToNextModel = true;
+                            break;
                         }
-                        else
-                        {
-                            lastError = parseError ?? $"Model {model} không trả nội dung.";
-                        }
+
+                        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                        var status = (int)response.StatusCode;
+                        lastError = $"Gemini trả {status} {response.ReasonPhrase} (model {model}).";
 
                         _logger.LogWarning(
-                            "Model {Model} trả về nhưng không có nội dung: {Error}", model, lastError);
+                            "Gọi Gemini thất bại (model {Model}, key {Key}, lần {Attempt}/{Max}, mã {Status}).",
+                            model, GeminiApiKeyPool.Mask(apiKey), attempt, MaxAttempts, status);
 
+                        // 404 = model không tồn tại hoặc đã bị Google gỡ ⇒ nhảy ngay sang model dự phòng.
+                        if (response.StatusCode == HttpStatusCode.NotFound)
+                        {
+                            skipToNextModel = true;
+                            break;
+                        }
+
+                        // 429 = chạm trần RPM/RPD của key hiện tại ⇒ tạm cách ly key và xoay NGAY sang key kế tiếp.
+                        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, response.Headers.RetryAfter?.Delta);
+                            if (keyIndex + 1 < orderedKeys.Count)
+                            {
+                                _logger.LogInformation(
+                                    "Key {Key} chạm rate-limit (429), xoay ngay sang key kế tiếp ({Next}/{Total}).",
+                                    GeminiApiKeyPool.Mask(apiKey), keyIndex + 2, orderedKeys.Count);
+                                continue;
+                            }
+
+                            break;
+                        }
+
+                        // Nếu có nhiều key và 1 key bị lỗi quyền/khoá hỏng (401/403), thử key còn lại trước khi bỏ cuộc.
+                        if (status is 401 or 403 && keyIndex + 1 < orderedKeys.Count)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, TimeSpan.FromMinutes(5));
+                            continue;
+                        }
+
+                        if (status < 500)
+                        {
+                            // 400 (request sai) hoặc 401/403 khi đã hết sạch key dự phòng — dừng luôn.
+                            return (false, null, model, AppendDetail(lastError, body));
+                        }
+
+                        // 5xx từ phía máy chủ Google ⇒ thoát vòng lặp key để chờ backoff rồi thử lại.
                         break;
                     }
-
-                    var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                    var status = (int)response.StatusCode;
-                    lastError = $"Gemini trả {status} {response.ReasonPhrase} (model {model}).";
-
-                    _logger.LogWarning(
-                        "Gọi Gemini thất bại (model {Model}, lần {Attempt}/{Max}, mã {Status}).",
-                        model, attempt, MaxAttempts, status);
-
-                    // 404 = model không tồn tại hoặc đã bị Google gỡ. Thử lại cùng model
-                    // là vô ích ⇒ nhảy ngay sang model dự phòng.
-                    if (response.StatusCode == HttpStatusCode.NotFound)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
+                        // Người dùng huỷ request — không phải lỗi của AI, không retry.
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException)
+                    {
+                        lastError = $"Không gọi được Gemini (model {model}): {ex.Message}";
+                        _logger.LogWarning(
+                            ex, "Lỗi mạng khi gọi Gemini (model {Model}, lần {Attempt}/{Max}).",
+                            model, attempt, MaxAttempts);
                         break;
                     }
-
-                    // 429 và 5xx là lỗi TẠM THỜI ⇒ thử lại cùng model, hết lượt thì
-                    // mới chuyển sang model dự phòng (rate limit thường theo từng model).
-                    var retryable = response.StatusCode == HttpStatusCode.TooManyRequests || status >= 500;
-
-                    if (!retryable)
-                    {
-                        // 400/401/403 là lỗi cấu hình hoặc request sai — model dự phòng
-                        // cũng sẽ hỏng y hệt, nên dừng luôn thay vì tốn thêm một lượt gọi.
-                        return (false, null, model, AppendDetail(lastError, body));
-                    }
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+                if (skipToNextModel)
                 {
-                    // Người dùng huỷ request — không phải lỗi của AI, không retry.
-                    throw;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException)
-                {
-                    lastError = $"Không gọi được Gemini (model {model}): {ex.Message}";
-                    _logger.LogWarning(
-                        ex, "Lỗi mạng khi gọi Gemini (model {Model}, lần {Attempt}/{Max}).",
-                        model, attempt, MaxAttempts);
+                    break;
                 }
 
                 if (attempt < MaxAttempts)
                 {
-                    // Backoff luỹ tiến: 400ms, 800ms. Đủ để vượt rate-limit ngắn mà
-                    // không giữ request của người dùng quá lâu.
+                    // Backoff luỹ tiến: 400ms, 800ms khi tất cả các key đều bận hoặc lỗi mạng.
                     var delay = TimeSpan.FromMilliseconds(400 * Math.Pow(2, attempt - 1));
                     await Task.Delay(delay, cancellationToken);
                 }

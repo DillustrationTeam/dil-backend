@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -16,8 +17,10 @@ public class GeminiArtworkMetadataService(
     HttpClient http,
     IOptions<GeminiOptions> gemini,
     IOptions<ArtworkAiOptions> options,
-    IServiceScopeFactory? scopeFactory = null) : IArtworkMetadataService
+    IServiceScopeFactory? scopeFactory = null,
+    GeminiApiKeyPool? keyPool = null) : IArtworkMetadataService
 {
+    private readonly GeminiApiKeyPool _keyPool = keyPool ?? new GeminiApiKeyPool(gemini);
     private static readonly string[] DefaultCategoryNames =
     [
         "Anime / Manga",
@@ -32,7 +35,7 @@ public class GeminiArtworkMetadataService(
 
     public async Task<ArtworkMetadataSuggestion> SuggestAsync(Stream input, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(gemini.Value.ApiKey)) throw new InvalidOperationException("Chưa cấu hình Gemini API key.");
+        if (!gemini.Value.IsConfigured) throw new InvalidOperationException("Chưa cấu hình Gemini API key.");
         if (!Regex.IsMatch(options.Value.VisionModel, "^[a-zA-Z0-9.-]+$")) throw new InvalidOperationException("Model phân tích ảnh chưa hợp lệ.");
         byte[] bytes;
         try
@@ -109,33 +112,59 @@ public class GeminiArtworkMetadataService(
             ct.ThrowIfCancellationRequested();
             if (budget.IsCancellationRequested) break;
             if (!Regex.IsMatch(model, "^[a-zA-Z0-9.-]+$")) continue;
-            // Use the configured base URL so requests can go through the Gemini proxy (Gemini__BaseUrl).
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{gemini.Value.BaseUrl.TrimEnd('/')}/models/{model}:generateContent");
-            request.Headers.Add("x-goog-api-key", gemini.Value.ApiKey);
-            request.Content = JsonContent.Create(payload);
-            try
+
+            var orderedKeys = _keyPool.GetOrderedKeys();
+            for (var keyIndex = 0; keyIndex < orderedKeys.Count; keyIndex++)
             {
-                using var response = await http.SendAsync(request, budget.Token);
-                if (!response.IsSuccessStatusCode)
-                {
-                    if ((int)response.StatusCode is 404 or 429 or >= 500) continue;
-                    throw new InvalidOperationException("Gemini từ chối yêu cầu. Kiểm tra API key và quyền truy cập model.");
-                }
+                ct.ThrowIfCancellationRequested();
+                if (budget.IsCancellationRequested) break;
+
+                var apiKey = orderedKeys[keyIndex];
+                // Use the configured base URL so requests can go through the Gemini proxy (Gemini__BaseUrl).
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{gemini.Value.BaseUrl.TrimEnd('/')}/models/{model}:generateContent");
+                request.Headers.Add("x-goog-api-key", apiKey);
+                request.Content = JsonContent.Create(payload);
                 try
                 {
-                    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(budget.Token));
-                    var text = string.Concat(json.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts").EnumerateArray().Where(p => p.TryGetProperty("text", out _)).Select(p => p.GetProperty("text").GetString()));
-                    var validated = Validate(JsonSerializer.Deserialize<ArtworkMetadataSuggestion>(text, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
-                    return MatchCategory(validated, dbCategories);
+                    using var response = await http.SendAsync(request, budget.Token);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var status = (int)response.StatusCode;
+                        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, response.Headers.RetryAfter?.Delta);
+                            if (keyIndex + 1 < orderedKeys.Count) continue;
+                            break;
+                        }
+
+                        if (status is 404 or >= 500) break;
+                        if (status is 401 or 403 && keyIndex + 1 < orderedKeys.Count)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, TimeSpan.FromMinutes(5));
+                            continue;
+                        }
+
+                        throw new InvalidOperationException("Gemini từ chối yêu cầu. Kiểm tra API key và quyền truy cập model.");
+                    }
+                    _keyPool.MarkHealthy(apiKey);
+                    try
+                    {
+                        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(budget.Token));
+                        var text = string.Concat(json.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts").EnumerateArray().Where(p => p.TryGetProperty("text", out _)).Select(p => p.GetProperty("text").GetString()));
+                        var validated = Validate(JsonSerializer.Deserialize<ArtworkMetadataSuggestion>(text, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+                        return MatchCategory(validated, dbCategories);
+                    }
+                    catch (Exception ex) when (ex is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
+                    {
+                        failure = "AI không trả nội dung hợp lệ. Bạn vẫn có thể nhập thủ công.";
+                        break;
+                    }
                 }
-                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or IndexOutOfRangeException or InvalidOperationException)
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    failure = "AI không trả nội dung hợp lệ. Bạn vẫn có thể nhập thủ công.";
+                    failure = "Gemini phản hồi quá thời gian chờ. Vui lòng thử lại hoặc nhập thủ công.";
+                    break;
                 }
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                failure = "Gemini phản hồi quá thời gian chờ. Vui lòng thử lại hoặc nhập thủ công.";
             }
         }
         ct.ThrowIfCancellationRequested();

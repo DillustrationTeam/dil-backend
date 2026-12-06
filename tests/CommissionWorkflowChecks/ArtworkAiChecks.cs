@@ -103,6 +103,21 @@ static class ArtworkAiChecks
         var metadata = new GeminiArtworkMetadataService(new HttpClient(fallbackTransport), Options.Create(new GeminiOptions { ApiKey = "test-only-key" }), Options.Create(new ArtworkAiOptions()));
         sample.Position = 0;
         Check((await metadata.SuggestAsync(sample, default)).Title == "Audit artwork" && attempts == 2, "metadata falls back after provider 503");
+        var seenKeys = new List<string>();
+        var sharedPool = new GeminiApiKeyPool(Options.Create(new GeminiOptions { ApiKey = "key-alpha, key-beta" }));
+        var rotatingMetadata = new GeminiArtworkMetadataService(new HttpClient(new MetadataTransport((request, ct) =>
+        {
+            var headerKey = request.Headers.GetValues("x-goog-api-key").Single();
+            seenKeys.Add(headerKey);
+            return Task.FromResult(headerKey == "key-alpha"
+                ? new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(goodEnvelope) });
+        })), Options.Create(new GeminiOptions { ApiKey = "key-alpha, key-beta" }), Options.Create(new ArtworkAiOptions()), keyPool: sharedPool);
+        sample.Position = 0;
+        Check((await rotatingMetadata.SuggestAsync(sample, default)).Title == "Audit artwork", "metadata rotates immediately to healthy key on 429");
+        sample.Position = 0;
+        Check((await rotatingMetadata.SuggestAsync(sample, default)).Title == "Audit artwork", "subsequent call skips cooled-down 429 key");
+        Check(seenKeys.SequenceEqual(new[] { "key-alpha", "key-beta", "key-beta" }), "cooled-down key is deprioritized after 429");
         var malformed = new GeminiArtworkMetadataService(new HttpClient(new MetadataTransport((r, ct) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not-json") }))), Options.Create(new GeminiOptions { ApiKey = "test-only-key" }), Options.Create(new ArtworkAiOptions()));
         sample.Position = 0;
         await Reject(() => malformed.SuggestAsync(sample, default), "malformed outer JSON returns controlled error");

@@ -17,6 +17,7 @@ public class GeminiArtworkScanService : IArtworkScanService
     private readonly HttpClient _httpClient;
     private readonly GeminiOptions _options;
     private readonly ILogger<GeminiArtworkScanService> _logger;
+    private readonly GeminiApiKeyPool _keyPool;
 
     private const int MaxAttempts = 3;
     private const int MaxImageDownloadSizeBytes = 25 * 1024 * 1024; // 25 MB
@@ -30,11 +31,13 @@ public class GeminiArtworkScanService : IArtworkScanService
     public GeminiArtworkScanService(
         HttpClient httpClient,
         IOptions<GeminiOptions> options,
-        ILogger<GeminiArtworkScanService> logger)
+        ILogger<GeminiArtworkScanService> logger,
+        GeminiApiKeyPool? keyPool = null)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _logger = logger;
+        _keyPool = keyPool ?? new GeminiApiKeyPool(options);
     }
 
     public async Task<ArtworkScanResult> ScanArtworkAsync(string imageUrl, CancellationToken cancellationToken = default)
@@ -174,63 +177,96 @@ public class GeminiArtworkScanService : IArtworkScanService
 
             for (var attempt = 1; attempt <= MaxAttempts; attempt++)
             {
-                try
+                var orderedKeys = _keyPool.GetOrderedKeys();
+                var skipToNextModel = false;
+
+                for (var keyIndex = 0; keyIndex < orderedKeys.Count; keyIndex++)
                 {
-                    var url = $"{_options.BaseUrl.TrimEnd('/')}/models/{model}:generateContent";
+                    var apiKey = orderedKeys[keyIndex];
 
-                    using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                    try
                     {
-                        Content = JsonContent.Create(payload, options: SerializerOptions)
-                    };
-                    request.Headers.Add("x-goog-api-key", _options.ApiKey);
+                        var url = $"{_options.BaseUrl.TrimEnd('/')}/models/{model}:generateContent";
 
-                    using var response = await _httpClient.SendAsync(request, cancellationToken);
-
-                    if (response.IsSuccessStatusCode)
-                    {
-                        var scanResult = await ParseScanResponseAsync(response, cancellationToken);
-                        if (scanResult.Success)
+                        using var request = new HttpRequestMessage(HttpMethod.Post, url)
                         {
-                            return scanResult;
+                            Content = JsonContent.Create(payload, options: SerializerOptions)
+                        };
+                        request.Headers.Add("x-goog-api-key", apiKey);
+
+                        using var response = await _httpClient.SendAsync(request, cancellationToken);
+
+                        if (response.IsSuccessStatusCode)
+                        {
+                            _keyPool.MarkHealthy(apiKey);
+                            var scanResult = await ParseScanResponseAsync(response, cancellationToken);
+                            if (scanResult.Success)
+                            {
+                                return scanResult;
+                            }
+
+                            lastError = scanResult.Error ?? $"Model {model} không trả nội dung phân tích.";
+                            skipToNextModel = true;
+                            break;
                         }
 
-                        lastError = scanResult.Error ?? $"Model {model} không trả nội dung phân tích.";
+                        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                        var status = (int)response.StatusCode;
+                        lastError = $"Gemini Vision trả HTTP {status} (model {model}): {body}";
+
+                        if (response.StatusCode == HttpStatusCode.NotFound)
+                        {
+                            skipToNextModel = true;
+                            break; // Model không tồn tại hoặc bị gỡ, thử model kế tiếp
+                        }
+
+                        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, response.Headers.RetryAfter?.Delta);
+                            if (keyIndex + 1 < orderedKeys.Count)
+                            {
+                                _logger.LogInformation(
+                                    "Gemini Scan key {Key} chạm 429, xoay ngay sang key kế tiếp ({Next}/{Total}).",
+                                    GeminiApiKeyPool.Mask(apiKey), keyIndex + 2, orderedKeys.Count);
+                                continue;
+                            }
+
+                            break;
+                        }
+
+                        if (status is 401 or 403 && keyIndex + 1 < orderedKeys.Count)
+                        {
+                            _keyPool.MarkRateLimited(apiKey, TimeSpan.FromMinutes(5));
+                            continue;
+                        }
+
+                        if (status < 500)
+                        {
+                            return ArtworkScanResult.Fail(lastError);
+                        }
+
                         break;
                     }
-
-                    var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                    var status = (int)response.StatusCode;
-                    lastError = $"Gemini Vision trả HTTP {status} (model {model}): {body}";
-
-                    if (response.StatusCode == HttpStatusCode.NotFound)
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
-                        break; // Model không tồn tại hoặc bị gỡ, thử model kế tiếp
+                        throw;
                     }
-
-                    var retryable = response.StatusCode == HttpStatusCode.TooManyRequests || status >= 500;
-                    if (!retryable)
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException)
                     {
-                        return ArtworkScanResult.Fail(lastError);
-                    }
-
-                    if (attempt < MaxAttempts)
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
+                        lastError = $"Lỗi mạng khi phân tích tranh bằng Gemini (model {model}): {ex.Message}";
+                        _logger.LogWarning(ex, "Lỗi kết nối Gemini (lần thử {Attempt}/{Max}).", attempt, MaxAttempts);
+                        break;
                     }
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException)
-                {
-                    lastError = $"Lỗi mạng khi phân tích tranh bằng Gemini (model {model}): {ex.Message}";
-                    _logger.LogWarning(ex, "Lỗi kết nối Gemini (lần thử {Attempt}/{Max}).", attempt, MaxAttempts);
 
-                    if (attempt < MaxAttempts)
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
-                    }
+                if (skipToNextModel)
+                {
+                    break;
+                }
+
+                if (attempt < MaxAttempts)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
                 }
             }
         }
