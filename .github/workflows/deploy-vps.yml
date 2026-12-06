@@ -61,6 +61,7 @@ jobs:
           username: ${{ secrets.VPS_USER || 'root' }}
           port: ${{ secrets.VPS_PORT || 22 }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          password: ${{ secrets.VPS_PASSWORD }}
           source: "deploy/docker-compose.ghcr.yml,deploy/enable-free-https.sh,deploy/nginx/dillustration.conf"
           strip_components: 1
           target: "/opt/dillustration/deploy-sync"
@@ -77,6 +78,7 @@ jobs:
           username: ${{ secrets.VPS_USER || 'root' }}
           port: ${{ secrets.VPS_PORT || 22 }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          password: ${{ secrets.VPS_PASSWORD }}
           envs: GHCR_ACTOR,GHCR_TOKEN,GHCR_OWNER
           script: |
             set -e
