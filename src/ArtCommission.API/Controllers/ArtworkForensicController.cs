@@ -142,18 +142,6 @@ public class ArtworkForensicController : ApiControllerBase
 
         if (sourceStream is null || resolvedUrl is null)
         {
-            var redirectFallback = new[] { artwork.ImageUrl, artwork.ThumbnailUrl, artwork.WatermarkedUrl }
-                .FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)
-                    && (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                        || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-                    && !u.Contains("localhost", StringComparison.OrdinalIgnoreCase)
-                    && !u.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase));
-
-            if (!string.IsNullOrWhiteSpace(redirectFallback))
-            {
-                return Redirect(redirectFallback);
-            }
-
             return NotFound();
         }
 
