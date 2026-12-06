@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using Amazon.S3;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 
@@ -5,6 +8,52 @@ namespace ArtCommission.API.Helpers;
 
 internal static class ArtworkSourceStreamHelper
 {
+    private static readonly HttpClient IpV4HttpClient = CreateIpV4HttpClient();
+
+    private static HttpClient CreateIpV4HttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectTimeout = TimeSpan.FromSeconds(8),
+            ConnectCallback = async (context, cancellationToken) =>
+            {
+                var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken);
+                var ordered = addresses
+                    .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+                    .ToArray();
+
+                Exception? lastEx = null;
+                foreach (var addr in ordered)
+                {
+                    var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(new IPEndPoint(addr, context.DnsEndPoint.Port), cancellationToken);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        socket.Dispose();
+                        lastEx = ex;
+                    }
+                }
+
+                throw lastEx ?? new SocketException((int)SocketError.HostNotFound);
+            }
+        };
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; DillustrationAPI/1.0)");
+        return client;
+    }
     public static async Task<Stream?> LoadSourceImageStreamAsync(
         string sourceUrl,
         IHttpClientFactory httpClientFactory,
@@ -51,12 +100,16 @@ internal static class ArtworkSourceStreamHelper
                 if (localFile is not null) return File.OpenRead(localFile);
             }
 
+            // Đọc thẳng từ Cloudflare R2 qua S3 API nội bộ (vượt qua lỗi chặn tên miền *.r2.dev ở một số nhà mạng VN / IPv6 VPS)
+            if (uri.Host.EndsWith(".r2.dev", StringComparison.OrdinalIgnoreCase))
+            {
+                var r2Stream = await TryLoadFromR2BucketAsync(uri, config, ct);
+                if (r2Stream is not null) return r2Stream;
+            }
+
             try
             {
-                var client = httpClientFactory.CreateClient();
-                client.Timeout = TimeSpan.FromSeconds(15);
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; DillustrationAPI/1.0)");
-                using var resp = await client.GetAsync(uri, ct);
+                using var resp = await IpV4HttpClient.GetAsync(uri, ct);
                 if (!resp.IsSuccessStatusCode) return null;
                 var ms = new MemoryStream();
                 await resp.Content.CopyToAsync(ms, ct);
@@ -70,6 +123,48 @@ internal static class ArtworkSourceStreamHelper
         }
 
         return null;
+    }
+
+    private static async Task<Stream?> TryLoadFromR2BucketAsync(Uri uri, IConfiguration config, CancellationToken ct)
+    {
+        var accountId = config["CloudflareR2:AccountId"];
+        var accessKey = config["CloudflareR2:AccessKeyId"];
+        var secretKey = config["CloudflareR2:SecretAccessKey"];
+        var publicBucket = config["CloudflareR2:PublicBucket"] ?? "dil-art-public";
+
+        if (string.IsNullOrWhiteSpace(accountId)
+            || accountId.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(accessKey)
+            || string.IsNullOrWhiteSpace(secretKey))
+        {
+            return null;
+        }
+
+        var objectKey = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+        if (string.IsNullOrWhiteSpace(objectKey))
+        {
+            return null;
+        }
+
+        try
+        {
+            var s3Config = new AmazonS3Config
+            {
+                ServiceURL = $"https://{accountId}.r2.cloudflarestorage.com",
+                AuthenticationRegion = "auto",
+                Timeout = TimeSpan.FromSeconds(15)
+            };
+            using var s3 = new AmazonS3Client(accessKey, secretKey, s3Config);
+            using var response = await s3.GetObjectAsync(publicBucket, objectKey, ct);
+            var ms = new MemoryStream();
+            await response.ResponseStream.CopyToAsync(ms, ct);
+            ms.Position = 0;
+            return ms;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? ResolveDemoUploadPublicFile(string relativeKey, IConfiguration config)

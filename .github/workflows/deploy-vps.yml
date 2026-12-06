@@ -98,3 +98,6 @@ jobs:
               docker cp "${legacy}:/app/uploads/." /tmp/legacy_uploads 2>/dev/null && docker cp /tmp/legacy_uploads/. dil-backend:/app/uploads/ 2>/dev/null && rm -rf /tmp/legacy_uploads || true
             done
             docker image prune -f
+            sleep 4
+            echo "=== DIL-BACKEND CONTAINER LOGS ==="
+            docker logs --tail 50 dil-backend 2>&1 || true
