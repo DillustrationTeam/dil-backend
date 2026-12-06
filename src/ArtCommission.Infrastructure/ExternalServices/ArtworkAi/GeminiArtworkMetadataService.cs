@@ -109,7 +109,8 @@ public class GeminiArtworkMetadataService(
             ct.ThrowIfCancellationRequested();
             if (budget.IsCancellationRequested) break;
             if (!Regex.IsMatch(model, "^[a-zA-Z0-9.-]+$")) continue;
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+            // Use the configured base URL so requests can go through the Gemini proxy (Gemini__BaseUrl).
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{gemini.Value.BaseUrl.TrimEnd('/')}/models/{model}:generateContent");
             request.Headers.Add("x-goog-api-key", gemini.Value.ApiKey);
             request.Content = JsonContent.Create(payload);
             try

@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: gemini-proxy
+    runtime: node
+    rootDir: tools/gemini-proxy
+    # Phải là region ở Mỹ: Google chặn Gemini API theo vị trí của server gọi tới.
+    region: oregon
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /healthz
