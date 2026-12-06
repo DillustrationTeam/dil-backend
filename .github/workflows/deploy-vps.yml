@@ -93,4 +93,8 @@ jobs:
               docker stop dil-backend && docker rename dil-backend "dil-backend-legacy-$(date +%s)"
             fi
             GHCR_OWNER="$GHCR_OWNER" docker compose -f docker-compose.ghcr.yml --env-file .env up -d --no-deps backend
+            for legacy in $(docker ps -a --format '{{.Names}}' | grep '^dil-backend-legacy' || true); do
+              docker cp "${legacy}:/app/wwwroot/demo-uploads/." /tmp/legacy_demo_uploads 2>/dev/null && docker cp /tmp/legacy_demo_uploads/. dil-backend:/app/wwwroot/demo-uploads/ 2>/dev/null && rm -rf /tmp/legacy_demo_uploads || true
+              docker cp "${legacy}:/app/uploads/." /tmp/legacy_uploads 2>/dev/null && docker cp /tmp/legacy_uploads/. dil-backend:/app/uploads/ 2>/dev/null && rm -rf /tmp/legacy_uploads || true
+            done
             docker image prune -f

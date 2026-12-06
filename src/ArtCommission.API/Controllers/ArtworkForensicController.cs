@@ -113,37 +113,73 @@ public class ArtworkForensicController : ApiControllerBase
         if (payload == 0) payload = 0x44494C5F50524F54UL;
         var receiptToken = receipt?.ReceiptToken ?? $"ART-{id.ToString("N")[..8].ToUpperInvariant()}";
 
-        var sourceUrl = !string.IsNullOrWhiteSpace(artwork.WatermarkedUrl)
-            ? artwork.WatermarkedUrl
-            : artwork.ImageUrl;
-        var alreadyReduced = !string.IsNullOrWhiteSpace(artwork.WatermarkedUrl);
-
-        await using var sourceStream = await LoadSourceImageStreamAsync(sourceUrl, ct);
-        if (sourceStream is null)
+        var candidates = new (string? Url, bool AlreadyReduced)[]
         {
+            (artwork.WatermarkedUrl, true),
+            (artwork.ImageUrl, false),
+            (artwork.ThumbnailUrl, true)
+        };
+
+        Stream? sourceStream = null;
+        string? resolvedUrl = null;
+        var alreadyReduced = false;
+
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Url))
+            {
+                continue;
+            }
+
+            sourceStream = await LoadSourceImageStreamAsync(candidate.Url, ct);
+            if (sourceStream is not null)
+            {
+                resolvedUrl = candidate.Url;
+                alreadyReduced = candidate.AlreadyReduced;
+                break;
+            }
+        }
+
+        if (sourceStream is null || resolvedUrl is null)
+        {
+            var redirectFallback = new[] { artwork.ImageUrl, artwork.ThumbnailUrl, artwork.WatermarkedUrl }
+                .FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)
+                    && (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                        || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    && !u.Contains("localhost", StringComparison.OrdinalIgnoreCase)
+                    && !u.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase));
+
+            if (!string.IsNullOrWhiteSpace(redirectFallback))
+            {
+                return Redirect(redirectFallback);
+            }
+
             return NotFound();
         }
 
-        try
+        await using (sourceStream)
         {
-            var result = alreadyReduced
-                ? await _watermarkService.EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct)
-                : await _watermarkService.CreateReducedMarketplacePreviewAsync(sourceStream, payload, receiptToken, 1200, ct);
+            try
+            {
+                var result = alreadyReduced
+                    ? await _watermarkService.EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct)
+                    : await _watermarkService.CreateReducedMarketplacePreviewAsync(sourceStream, payload, receiptToken, 1200, ct);
 
-            await using var processed = result.ProcessedStream;
-            processed.Position = 0;
-            using var ms = new MemoryStream();
-            await processed.CopyToAsync(ms, ct);
-            Response.Headers.CacheControl = "private, no-store";
-            return File(ms.ToArray(), result.ContentType);
-        }
-        catch
-        {
-            sourceStream.Position = 0;
-            using var ms = new MemoryStream();
-            await sourceStream.CopyToAsync(ms, ct);
-            Response.Headers.CacheControl = "private, no-store";
-            return File(ms.ToArray(), GuessContentType(sourceUrl));
+                await using var processed = result.ProcessedStream;
+                processed.Position = 0;
+                using var ms = new MemoryStream();
+                await processed.CopyToAsync(ms, ct);
+                Response.Headers.CacheControl = "private, no-store";
+                return File(ms.ToArray(), result.ContentType);
+            }
+            catch
+            {
+                sourceStream.Position = 0;
+                using var ms = new MemoryStream();
+                await sourceStream.CopyToAsync(ms, ct);
+                Response.Headers.CacheControl = "private, no-store";
+                return File(ms.ToArray(), GuessContentType(resolvedUrl));
+            }
         }
     }
 
