@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 namespace ArtCommission.Infrastructure.ExternalServices.OpenAi;
 
 /// <summary>
-/// Cài đặt <see cref="IAiImageClient"/> bằng OpenAI Images API (model gpt-image-1-mini)
+/// Cài đặt <see cref="IAiImageClient"/> bằng OpenAI Images API (model cấu hình ở OpenAi:ImageModel, mặc định gpt-image-2.6-flare)
 /// cho tính năng AI phác thảo bố cục reference.
 ///
 /// NGUYÊN TẮC THIẾT KẾ (giống <c>GeminiAiClient</c>):
@@ -53,6 +53,7 @@ public class OpenAiImageClient : IAiImageClient
             Prompt = prompt,
             Size = size,
             Quality = "low",
+            Complexity = string.IsNullOrWhiteSpace(_options.ImageComplexity) ? null : _options.ImageComplexity.Trim(),
             N = 1
         };
 
@@ -175,6 +176,11 @@ public class OpenAiImageClient : IAiImageClient
 
         [JsonPropertyName("quality")]
         public string Quality { get; set; } = "low";
+
+        // Chỉ gửi khi có giá trị — model cũ hơn 2.6 không có tham số này.
+        [JsonPropertyName("complexity")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Complexity { get; set; }
 
         [JsonPropertyName("n")]
         public int N { get; set; } = 1;
