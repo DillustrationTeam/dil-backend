@@ -43,6 +43,7 @@ using Hangfire;
 using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -589,7 +590,36 @@ builder.Services.AddRateLimiter(options => {
         context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 var app = builder.Build();
+
+app.UseForwardedHeaders();
+
+// Chuẩn hoá đường dẫn bị lặp tiền tố (/api/v1/api/v1/... hoặc /api/v1/hubs/...) khi biến
+// NEXT_PUBLIC_API_URL phía Frontend dính ký tự xuống dòng (\n) hoặc khoảng trắng ở cuối.
+app.Use(async (context, next) =>
+{
+    var rawPath = context.Request.Path.Value;
+    if (!string.IsNullOrEmpty(rawPath))
+    {
+        if (rawPath.StartsWith("/api/v1/api/v1/", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Request.Path = "/api/v1/" + rawPath["/api/v1/api/v1/".Length..];
+        }
+        else if (rawPath.StartsWith("/api/v1/hubs/", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Request.Path = "/hubs/" + rawPath["/api/v1/hubs/".Length..];
+        }
+    }
+
+    await next();
+});
 
 // Configure HTTP request pipeline
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
