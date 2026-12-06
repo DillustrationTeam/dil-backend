@@ -1,0 +1,38 @@
+# ==============================================================================
+# CHẾ ĐỘ 1: CHỈ CHẠY BACKEND TRÊN VPS 2GB RAM (DÙNG LẠI mssql-server CÓ SẴN)
+# Mẹo: Chỉ cần copy nguyên bộ biến môi trường trên Render dán vào file `render.env`!
+# ==============================================================================
+
+services:
+  backend:
+    build:
+      context: ./dil-backend
+      dockerfile: Dockerfile
+    container_name: dil-backend
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - path: ./.env
+        required: true
+      - path: ./render.env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://127.0.0.1:8080
+      HttpsRedirection__Enabled: "false"
+      # Tối ưu bộ nhớ .NET 8 cho VPS 2GB RAM (Workstation GC + trần Heap ~35% RAM)
+      DOTNET_gcServer: "0"
+      DOTNET_GCHeapHardLimitPercent: "35"
+      # Ghi đè chuỗi kết nối DB sang 127.0.0.1,1433 (<1ms nội bộ VPS) dù render.env để IP ngoài
+      ConnectionStrings__DefaultConnection: "${DB_CONNECTION_STRING}"
+      Cors__AllowedOrigins: "${FRONTEND_URLS:-},${VPS_PUBLIC_URL:-}"
+      LocalStorage__BaseUrl: "${VPS_PUBLIC_URL}"
+      Storage__LocalRootPath: "/app/uploads"
+      Storage__PublicBasePath: "/uploads"
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_demo_uploads:/app/wwwroot/demo-uploads
+
+volumes:
+  backend_uploads:
+  backend_demo_uploads:

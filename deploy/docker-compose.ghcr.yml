@@ -1,0 +1,33 @@
+# ==============================================================================
+# CHẾ ĐỘ 2: CHỈ CHẠY BACKEND TỪ IMAGE GHCR (GITHUB ACTIONS BUILD SẴN — 0 TỐN RAM BUILD)
+# ==============================================================================
+
+services:
+  backend:
+    image: ghcr.io/${GHCR_OWNER:-dillustrationteam}/dil-backend:${IMAGE_TAG:-latest}
+    container_name: dil-backend
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - path: ./.env
+        required: true
+      - path: ./render.env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://127.0.0.1:8080
+      HttpsRedirection__Enabled: "false"
+      DOTNET_gcServer: "0"
+      DOTNET_GCHeapHardLimitPercent: "35"
+      ConnectionStrings__DefaultConnection: "${DB_CONNECTION_STRING}"
+      Cors__AllowedOrigins: "${FRONTEND_URLS:-},${VPS_PUBLIC_URL:-}"
+      LocalStorage__BaseUrl: "${VPS_PUBLIC_URL}"
+      Storage__LocalRootPath: "/app/uploads"
+      Storage__PublicBasePath: "/uploads"
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_demo_uploads:/app/wwwroot/demo-uploads
+
+volumes:
+  backend_uploads:
+  backend_demo_uploads:

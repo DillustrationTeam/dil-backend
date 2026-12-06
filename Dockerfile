@@ -18,7 +18,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 
-RUN mkdir -p /app/uploads && chown -R $APP_UID:$APP_UID /app/uploads
+RUN mkdir -p /app/uploads /app/wwwroot/demo-uploads \
+    && chown -R $APP_UID:$APP_UID /app/uploads /app/wwwroot
 
 # Font for drawing the visible "AI REFERENCE" watermark on AI reference sketches (ImageSharp needs a system font).
 RUN apt-get update \
