@@ -621,6 +621,8 @@ app.Use(async (context, next) =>
     await next();
 });
 
+app.UseRouting();
+
 // Configure HTTP request pipeline
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
