@@ -16,7 +16,7 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
         _configuration = configuration;
     }
 
-    public string GenerateTicket(string provider, string providerKey, string email, bool emailVerified, string? fullName)
+    public string GenerateTicket(string provider, string providerKey, string email, bool emailVerified, string? fullName, string? avatarUrl = null)
     {
         var expiresAtUnix = DateTimeOffset.UtcNow.Add(TicketLifetime).ToUnixTimeSeconds();
         var payload = string.Join(
@@ -26,6 +26,7 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
             Base64UrlEncode(email),
             emailVerified ? "1" : "0",
             Base64UrlEncode(fullName ?? string.Empty),
+            Base64UrlEncode(avatarUrl ?? string.Empty),
             expiresAtUnix.ToString());
 
         var signature = Sign(payload);
@@ -38,13 +39,15 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
         out string providerKey,
         out string email,
         out bool emailVerified,
-        out string? fullName)
+        out string? fullName,
+        out string? avatarUrl)
     {
         provider = string.Empty;
         providerKey = string.Empty;
         email = string.Empty;
         emailVerified = false;
         fullName = null;
+        avatarUrl = null;
 
         if (string.IsNullOrWhiteSpace(ticket))
         {
@@ -62,7 +65,7 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
         }
 
         var parts = decoded.Split('|');
-        if (parts.Length != 7)
+        if (parts.Length != 8)
         {
             return false;
         }
@@ -72,8 +75,9 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
         var emailPart = parts[2];
         var emailVerifiedPart = parts[3];
         var fullNamePart = parts[4];
-        var expiresAtUnixText = parts[5];
-        var signature = parts[6];
+        var avatarUrlPart = parts[5];
+        var expiresAtUnixText = parts[6];
+        var signature = parts[7];
 
         if (!long.TryParse(expiresAtUnixText, out var expiresAtUnix) ||
             DateTimeOffset.UtcNow.ToUnixTimeSeconds() > expiresAtUnix)
@@ -81,7 +85,7 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
             return false;
         }
 
-        var payload = string.Join('|', providerPart, providerKeyPart, emailPart, emailVerifiedPart, fullNamePart, expiresAtUnixText);
+        var payload = string.Join('|', providerPart, providerKeyPart, emailPart, emailVerifiedPart, fullNamePart, avatarUrlPart, expiresAtUnixText);
         var expectedSignature = Sign(payload);
         if (!CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(signature),
@@ -98,6 +102,8 @@ public class ExternalRegistrationTicketService : IExternalRegistrationTicketServ
             emailVerified = emailVerifiedPart == "1";
             var decodedFullName = Base64UrlDecode(fullNamePart);
             fullName = string.IsNullOrEmpty(decodedFullName) ? null : decodedFullName;
+            var decodedAvatarUrl = Base64UrlDecode(avatarUrlPart);
+            avatarUrl = string.IsNullOrEmpty(decodedAvatarUrl) ? null : decodedAvatarUrl;
         }
         catch (FormatException)
         {

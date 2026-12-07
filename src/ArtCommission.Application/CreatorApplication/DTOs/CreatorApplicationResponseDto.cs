@@ -10,6 +10,8 @@ public sealed record CreatorApplicationResponseDto
 
     public string ApplicantEmail { get; set; } = string.Empty;
 
+    public string? ApplicantAvatarUrl { get; set; }
+
     public string? PrimaryStyle { get; set; }
     public List<string> PortfolioLinks { get; set; } = new List<string>();
     public List<string> SpeedpaintVideoUrls { get; set; } = new List<string>();

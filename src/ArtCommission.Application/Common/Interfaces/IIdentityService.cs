@@ -51,7 +51,7 @@ public interface IIdentityService
     /// (xem <see cref="RegisterExternalUserAsync"/>).
     /// </summary>
     Task<(bool Success, UserDto? User, string[] Roles, ExternalRegistrationPendingDto? PendingRegistration, string[] Errors)> AuthenticateOrRegisterExternalAsync(
-        string provider, string providerKey, string email, bool emailVerified, string? fullName,
+        string provider, string providerKey, string email, bool emailVerified, string? fullName, string? avatarUrl = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Kiểm tra username (chosen login handle) đã được dùng chưa (so khớp NormalizedUsername).</summary>
@@ -63,7 +63,7 @@ public interface IIdentityService
     /// </summary>
     Task<(bool Success, UserDto? User, string[] Roles, string[] Errors)> RegisterExternalUserAsync(
         string provider, string providerKey, string email, bool emailVerified, string? fullName,
-        string username, string password, CancellationToken cancellationToken = default);
+        string username, string password, string? avatarUrl = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Thêm username + password lần đầu cho một tài khoản ĐÃ TỒN TẠI nhưng chưa có mật khẩu
