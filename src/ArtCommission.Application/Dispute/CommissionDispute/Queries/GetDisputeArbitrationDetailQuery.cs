@@ -129,6 +129,46 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             };
         }).ToList();
 
+        var effectiveEscrowHeld = commission.EscrowHeldAmount;
+        var effectiveDisbursed = commission.DisbursedAmount;
+        if (effectiveEscrowHeld == 0m)
+        {
+            var creatorUserId = await _db.CreatorProfiles
+                .AsNoTracking()
+                .Where(p => p.Id == commission.CreatorId && !p.IsDeleted)
+                .Select(p => p.UserId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (creatorUserId != Guid.Empty)
+            {
+                var creatorWallet = await _db.Wallets
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(w => w.UserId == creatorUserId && !w.IsDeleted, cancellationToken);
+
+                if (creatorWallet is not null && creatorWallet.LockedBalance > 0m)
+                {
+                    var holdRows = await _db.WalletTransactions
+                        .AsNoTracking()
+                        .Where(t => t.WalletId == creatorWallet.Id
+                            && !t.IsDeleted
+                            && t.RefType == "CommissionFinalHold"
+                            && t.RefId == commission.Id)
+                        .Select(t => new { t.Type, t.Amount })
+                        .ToListAsync(cancellationToken);
+
+                    var creatorHeld = holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.EscrowHold).Sum(t => t.Amount)
+                                    - holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.RefundFromHold).Sum(t => t.Amount)
+                                    - holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.EscrowRelease).Sum(t => t.Amount);
+                    var effectiveCreatorHold = Math.Min(creatorWallet.LockedBalance, Math.Max(0m, creatorHeld));
+                    if (effectiveCreatorHold > 0m)
+                    {
+                        effectiveEscrowHeld = effectiveCreatorHold;
+                        effectiveDisbursed = Math.Max(0m, commission.DisbursedAmount - effectiveCreatorHold);
+                    }
+                }
+            }
+        }
+
         return new DisputeArbitrationDetailDto
         {
             DisputeId = dispute.Id,
@@ -140,8 +180,8 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             TotalPrice = commission.TotalPrice,
             DiscountAmount = commission.DiscountAmount,
             FinalPrice = commission.FinalPrice,
-            EscrowHeldAmount = commission.EscrowHeldAmount,
-            DisbursedAmount = commission.DisbursedAmount,
+            EscrowHeldAmount = effectiveEscrowHeld,
+            DisbursedAmount = effectiveDisbursed,
             CurrentStage = commission.CurrentStage,
             DeadlineAt = commission.DeadlineAt,
 
