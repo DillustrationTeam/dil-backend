@@ -746,7 +746,7 @@ public class CommissionService : ICommissionService
                 creatorWallet,
                 WalletTransactionType.EscrowHold,
                 milestone.Price,
-                nameof(Commission),
+                "CommissionFinalHold",
                 commission.Id,
                 $"Tạm giữ tiền mốc cuối chờ nghiệm thu file gốc (đơn {commission.Id})",
                 cancellationToken);
@@ -1141,7 +1141,7 @@ public class CommissionService : ICommissionService
             .AsNoTracking()
             .Where(t => t.WalletId == creatorWallet.Id
                 && !t.IsDeleted
-                && t.RefType == nameof(Commission)
+                && t.RefType == "CommissionFinalHold"
                 && t.RefId == commission.Id)
             .Select(t => new { t.Type, t.Amount })
             .ToListAsync(cancellationToken);
@@ -1157,7 +1157,7 @@ public class CommissionService : ICommissionService
                 creatorWallet,
                 WalletTransactionType.RefundFromHold,
                 releaseAmount,
-                nameof(Commission),
+                "CommissionFinalHold",
                 commission.Id,
                 $"Mở khóa tiền mốc cuối sau khi nghiệm thu file hoàn chỉnh ({commission.Title})",
                 cancellationToken);
