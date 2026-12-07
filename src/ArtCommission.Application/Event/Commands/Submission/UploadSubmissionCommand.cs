@@ -1,5 +1,6 @@
 using ArtCommission.Application.ArtistStudio.Commands.UploadArtwork;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Concurrency;
 using ArtCommission.Application.Event.DTOs;
 using ArtCommission.Application.Event.Validators;
 using ArtCommission.Domain.Entities.Event;
@@ -27,11 +28,16 @@ public class UploadSubmissionCommandHandler
 {
     private readonly IApplicationDbContext _db;
     private readonly IMediator _mediator;
+    private readonly IEventSubmissionRealtimePublisher? _realtimePublisher;
 
-    public UploadSubmissionCommandHandler(IApplicationDbContext db, IMediator mediator)
+    public UploadSubmissionCommandHandler(
+        IApplicationDbContext db,
+        IMediator mediator,
+        IEventSubmissionRealtimePublisher? realtimePublisher = null)
     {
         _db = db;
         _mediator = mediator;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<(bool Success, EventSubmissionDto? Data, string[] Errors)> Handle(
@@ -82,6 +88,55 @@ public class UploadSubmissionCommandHandler
             platformEvent.Status = EventStatus.Open;
             platformEvent.UpdatedAt = now;
         }
+
+        // Chống race condition khi 1 tài khoản nộp cùng lúc từ 2 tab/thiết bị
+        var lockKey = $"event_submission_{request.EventId:D}_{request.SubmitterId:D}";
+
+        using (await AsyncKeyedLockManager.LockAsync(lockKey, cancellationToken))
+        {
+            var isSqlServer = _db.Database.IsRelational() &&
+                              _db.Database.ProviderName?.Contains("SqlServer", StringComparison.OrdinalIgnoreCase) == true;
+
+            await using var tx = isSqlServer
+                ? await _db.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
+            try
+            {
+                if (isSqlServer)
+                {
+                    await _db.Database.ExecuteSqlInterpolatedAsync(
+                        $"EXEC sp_getapplock @Resource = {lockKey}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000;",
+                        cancellationToken);
+                }
+
+                // Mỗi Creator chỉ được nộp đúng 1 bài trong 1 sự kiện; nếu đã có bài nộp thì cập nhật lại bài thi đó luôn.
+                var existingSubmission = await _db.EventSubmissions
+                    .FirstOrDefaultAsync(
+                        s => s.EventId == request.EventId && s.SubmitterId == request.SubmitterId && !s.IsDisqualified,
+                        cancellationToken);
+
+                if (existingSubmission != null)
+                {
+                    if (tx != null)
+                    {
+                        await tx.CommitAsync(cancellationToken);
+                    }
+
+                    return await _mediator.Send(new UpdateSubmissionCommand(
+                        SubmissionId: existingSubmission.Id,
+                        UserId: request.SubmitterId,
+                        EventId: request.EventId,
+                        Title: request.Title,
+                        Description: request.Description,
+                        ArtworkId: request.ArtworkId,
+                        ImageUrl: request.ImageUrl,
+                        ThumbnailUrl: request.ThumbnailUrl,
+                        IsAiGenerated: request.IsAiGenerated,
+                        AiDetectionScore: request.AiDetectionScore,
+                        Tags: request.Tags
+                    ), cancellationToken);
+                }
 
         Guid targetArtworkId;
         string submissionTitle;
@@ -159,39 +214,64 @@ public class UploadSubmissionCommandHandler
             SubmittedAt = now
         };
 
-        _db.EventSubmissions.Add(submission);
-        await _db.SaveChangesAsync(cancellationToken);
+                _db.EventSubmissions.Add(submission);
+                await _db.SaveChangesAsync(cancellationToken);
 
-        // 6. Truy vấn thông tin để chuẩn bị DTO phản hồi
-        var submitterUser = await _db.Users
-            .FirstOrDefaultAsync(u => u.Id == request.SubmitterId, cancellationToken);
+                if (tx != null)
+                {
+                    await tx.CommitAsync(cancellationToken);
+                }
 
-        var artworkRecord = await _db.Artworks
-            .FirstOrDefaultAsync(a => a.Id == targetArtworkId, cancellationToken);
+                if (_realtimePublisher != null)
+                {
+                    await _realtimePublisher.PublishSubmissionChangedAsync(
+                        request.SubmitterId,
+                        request.EventId,
+                        submission.Id,
+                        "Created",
+                        cancellationToken);
+                }
 
-        var resultDto = new EventSubmissionDto
-        {
-            Id = submission.Id,
-            EventId = submission.EventId,
-            EventTitle = platformEvent.Title,
-            SubmitterId = submission.SubmitterId,
-            SubmitterName = submitterUser?.FullName,
-            SubmitterUsername = submitterUser?.UserName,
-            SubmitterAvatarUrl = null,
-            ArtworkId = submission.ArtworkId,
-            Title = submission.Title,
-            Description = submission.Description,
-            ArtworkTitle = artworkRecord?.Title,
-            ArtworkImageUrl = artworkRecord?.ImageUrl,
-            ArtworkThumbnailUrl = artworkRecord?.ThumbnailUrl,
-            AiScanPassed = submission.AiScanPassed,
-            VoteCount = submission.VoteCount,
-            Score = submission.Score,
-            AdminNote = submission.AdminNote,
-            IsDisqualified = submission.IsDisqualified,
-            SubmittedAt = submission.SubmittedAt
-        };
+                // 6. Truy vấn thông tin để chuẩn bị DTO phản hồi
+                var submitterUser = await _db.Users
+                    .FirstOrDefaultAsync(u => u.Id == request.SubmitterId, cancellationToken);
 
-        return (true, resultDto, Array.Empty<string>());
+                var artworkRecord = await _db.Artworks
+                    .FirstOrDefaultAsync(a => a.Id == targetArtworkId, cancellationToken);
+
+                var resultDto = new EventSubmissionDto
+                {
+                    Id = submission.Id,
+                    EventId = submission.EventId,
+                    EventTitle = platformEvent.Title,
+                    SubmitterId = submission.SubmitterId,
+                    SubmitterName = submitterUser?.FullName,
+                    SubmitterUsername = submitterUser?.UserName,
+                    SubmitterAvatarUrl = null,
+                    ArtworkId = submission.ArtworkId,
+                    Title = submission.Title,
+                    Description = submission.Description,
+                    ArtworkTitle = artworkRecord?.Title,
+                    ArtworkImageUrl = artworkRecord?.ImageUrl,
+                    ArtworkThumbnailUrl = artworkRecord?.ThumbnailUrl,
+                    AiScanPassed = submission.AiScanPassed,
+                    VoteCount = submission.VoteCount,
+                    Score = submission.Score,
+                    AdminNote = submission.AdminNote,
+                    IsDisqualified = submission.IsDisqualified,
+                    SubmittedAt = submission.SubmittedAt
+                };
+
+                return (true, resultDto, Array.Empty<string>());
+            }
+            catch (Exception ex)
+            {
+                if (tx != null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                }
+                return (false, null, [ex.Message]);
+            }
+        }
     }
 }
