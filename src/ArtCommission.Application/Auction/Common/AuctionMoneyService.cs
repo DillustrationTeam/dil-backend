@@ -3,6 +3,7 @@ using ArtCommission.Application.Payment.Common;
 using ArtCommission.Domain.Entities.Auction;
 using ArtCommission.Domain.Entities.Payment;
 using ArtCommission.Domain.Enums;
+using Microsoft.Extensions.Logging;
 
 namespace ArtCommission.Application.Auction.Common;
 
@@ -24,10 +25,12 @@ namespace ArtCommission.Application.Auction.Common;
 public class AuctionMoneyService : IAuctionMoneyService
 {
     private readonly IWalletService _walletService;
+    private readonly ILogger<AuctionMoneyService> _logger;
 
-    public AuctionMoneyService(IWalletService walletService)
+    public AuctionMoneyService(IWalletService walletService, ILogger<AuctionMoneyService> logger)
     {
         _walletService = walletService;
+        _logger = logger;
     }
 
     public async Task<(AuctionHoldResult Result, WalletTransaction? Ledger)> HoldDepositAsync(
@@ -78,6 +81,18 @@ public class AuctionMoneyService : IAuctionMoneyService
         var wallet = await _walletService.FindWalletAsync(bid.BidderId, cancellationToken);
         if (wallet is null)
         {
+            bid.HoldStatus = HoldStatus.Refunded;
+            return null;
+        }
+
+        // Ví không còn giữ đúng khoản này (đã hoàn ở luồng khác, hoặc bid được tạo từ dữ liệu
+        // cũ/seed mà chưa từng khoá tiền): không đẩy exception ra ngoài, vì nó sẽ chặn cả
+        // vòng đời phiên. Đồng bộ lại trạng thái bid và ghi cảnh báo để đối soát.
+        if (!LocksCover(wallet, bid, "hoàn cọc", out var mismatch))
+        {
+            bid.HoldStatus = HoldStatus.Refunded;
+            _logger.LogWarning("{Mismatch} Bid {BidId} được đánh dấu Refunded thay vì trả tiền lần nữa.",
+                mismatch, bid.Id);
             return null;
         }
 
@@ -107,6 +122,20 @@ public class AuctionMoneyService : IAuctionMoneyService
         var wallet = await _walletService.FindWalletAsync(bid.BidderId, cancellationToken);
         if (wallet is null)
         {
+            bid.HoldStatus = HoldStatus.Released;
+            return null;
+        }
+
+        // Ví không còn giữ đúng khoản này: bình thường nghĩa là cọc đã rời ví ở một lần chốt
+        // trước (dòng bid chưa kịp cập nhật), bất thường là dữ liệu bid được tạo mà chưa từng
+        // khoá tiền. Cả hai trường hợp đều KHÔNG được ném "Đang giữ 0, cần X": exception này
+        // chạy trước SaveChanges nên transaction rollback, SettledAt không được ghi và job
+        // lifecycle lặp lại y hệt mỗi phút cho mọi phiên hỏng dữ liệu.
+        if (!LocksCover(wallet, bid, "giải ngân cọc", out var mismatch))
+        {
+            bid.HoldStatus = HoldStatus.Released;
+            _logger.LogWarning("{Mismatch} Bid {BidId} được đánh dấu Released; chốt phiên tiếp tục.",
+                mismatch, bid.Id);
             return null;
         }
 
@@ -122,6 +151,29 @@ public class AuctionMoneyService : IAuctionMoneyService
 
         bid.HoldStatus = HoldStatus.Released;
         return ledger;
+    }
+
+    /// <summary>
+    /// Ví có thật sự đang giữ đủ khoản cọc mà bid khai báo hay không.
+    ///
+    /// Bất biến của lớp này là <c>HoldStatus = Held</c> phải đi kèm <c>LockedBalance</c> tương ứng,
+    /// nhưng dữ liệu có thể lệch (cọc đã nhả ở luồng khác mà dòng bid chưa cập nhật, hoặc bid
+    /// được sinh từ script seed chưa từng khoá tiền). Kiểm tra trước khi gọi
+    /// <see cref="IWalletService.ReleaseFundsAsync"/> để lớp tiền không ném exception giữa
+    /// transaction chốt phiên.
+    /// </summary>
+    private static bool LocksCover(Wallet wallet, Bid bid, string action, out string mismatch)
+    {
+        if (wallet.LockedBalance >= bid.HoldAmount)
+        {
+            mismatch = string.Empty;
+            return true;
+        }
+
+        mismatch =
+            $"Lệch cọc khi {action}: bid {bid.Id} khai HoldAmount={bid.HoldAmount:N0} nhưng ví " +
+            $"{bid.BidderId} chỉ còn LockedBalance={wallet.LockedBalance:N0}.";
+        return false;
     }
 }
 

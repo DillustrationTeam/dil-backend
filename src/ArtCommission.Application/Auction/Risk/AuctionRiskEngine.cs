@@ -130,7 +130,7 @@ public sealed class AuctionRiskEngine : IRiskEngine
             auction.RiskScore = drafts.Count == 0 ? 0m : scored.Score;
             auction.RiskLevel = drafts.Count == 0 ? AuctionRiskLevel.Low : scored.Level;
             auction.LastRiskScanAt = now;
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveWithConcurrencyRetryAsync(cancellationToken);
 
             return drafts.Count == 0
                 ? new RiskEvaluationOutcome(false, 0m, AuctionRiskLevel.Low, 0, null, false)
@@ -158,7 +158,7 @@ public sealed class AuctionRiskEngine : IRiskEngine
             auction.RiskLevel = live.RiskLevel;
             auction.LastRiskScanAt = now;
 
-            await _db.SaveChangesAsync(cancellationToken);
+            await SaveWithConcurrencyRetryAsync(cancellationToken);
             return new RiskEvaluationOutcome(false, live.Score, live.RiskLevel, live.SignalCount, live.Id, false);
         }
 
@@ -173,7 +173,7 @@ public sealed class AuctionRiskEngine : IRiskEngine
         auction.RiskLevel = scored.Level;
         auction.LastRiskScanAt = now;
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await SaveWithConcurrencyRetryAsync(cancellationToken);
 
         // Alert on first crossing, on escalation, or on a material score jump - not on every sweep.
         var shouldAlert = scored.Level >= AuctionRiskLevel.High
@@ -198,6 +198,62 @@ public sealed class AuctionRiskEngine : IRiskEngine
             alertRaised);
 
         return new RiskEvaluationOutcome(false, scored.Score, scored.Level, drafts.Count, live.Id, alertRaised);
+    }
+
+    /// <summary>
+    /// Ghi kết quả quét trong khi hàng <c>Auction</c> / <c>AuctionRiskAssessment</c> vẫn có thể bị
+    /// job khác (lifecycle, chốt phiên) sửa — cả hai đều mang <c>RowVersion</c>.
+    ///
+    /// Trước đây xung đột RowVersion ném thẳng <see cref="DbUpdateConcurrencyException"/> ra job quét,
+    /// làm cả lượt quét ghi log lỗi và bỏ dở các phiên còn lại. Nay: nạp lại bản gốc (RowVersion mới)
+    /// từ DB, giữ nguyên giá trị muốn ghi, thử lại; hết lượt thì bỏ theo dõi để DbContext không còn
+    /// thay đổi treo — lượt quét sau tính lại điểm từ đầu nên không mất dữ liệu nghiệp vụ.
+    /// </summary>
+    private async Task SaveWithConcurrencyRetryAsync(CancellationToken cancellationToken)
+    {
+        const int retryLimit = 2;
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                if (attempt > retryLimit)
+                {
+                    foreach (var entry in ex.Entries)
+                    {
+                        // Đưa thực thể về Detached: giữ lại thì mọi SaveChanges sau trong cùng
+                        // DbContext (dùng chung cho cả batch) sẽ hỏng tiếp.
+                        entry.State = EntityState.Detached;
+                    }
+
+                    _logger.LogWarning(
+                        ex,
+                        "Risk scan bỏ lần ghi sau {Attempts} lần thử do hàng bị sửa đồng thời; lượt quét sau sẽ tính lại.",
+                        retryLimit + 1);
+                    return;
+                }
+
+                foreach (var entry in ex.Entries)
+                {
+                    var databaseValues = await entry.GetDatabaseValuesAsync(cancellationToken);
+
+                    if (databaseValues is null)
+                    {
+                        // Hàng đã bị xoá cứng giữa chừng: không còn gì để cập nhật.
+                        entry.State = EntityState.Detached;
+                        continue;
+                    }
+
+                    // Chỉ đồng bộ bản gốc (gồm RowVersion) theo DB; giá trị đang muốn ghi được giữ.
+                    entry.OriginalValues.SetValues(databaseValues);
+                }
+            }
+        }
     }
 
     private async Task<RiskContext> BuildContextAsync(
