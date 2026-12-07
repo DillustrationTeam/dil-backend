@@ -26,11 +26,16 @@ public class UpdateSubmissionCommandHandler
 {
     private readonly IApplicationDbContext _db;
     private readonly IMediator _mediator;
+    private readonly IEventSubmissionRealtimePublisher? _realtimePublisher;
 
-    public UpdateSubmissionCommandHandler(IApplicationDbContext db, IMediator mediator)
+    public UpdateSubmissionCommandHandler(
+        IApplicationDbContext db,
+        IMediator mediator,
+        IEventSubmissionRealtimePublisher? realtimePublisher = null)
     {
         _db = db;
         _mediator = mediator;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<(bool Success, EventSubmissionDto? Data, string[] Errors)> Handle(
@@ -191,6 +196,16 @@ public class UpdateSubmissionCommandHandler
         }
 
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishSubmissionChangedAsync(
+                submission.SubmitterId,
+                submission.EventId,
+                submission.Id,
+                "Updated",
+                cancellationToken);
+        }
 
         // 7. Chuẩn bị DTO phản hồi
         var submitterUser = await _db.Users
