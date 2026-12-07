@@ -784,9 +784,31 @@ public class CommissionService : ICommissionService
         if (milestone.RevisionCount >= milestone.MaxRevisions)
             throw new InvalidOperationException("Đã vượt quá số lần sửa tối đa cho cột mốc này.");
 
+        string? redlineUrl = null;
+        if (!string.IsNullOrWhiteSpace(request.RevisionFeedbackImageUrl))
+        {
+            var rawImg = request.RevisionFeedbackImageUrl.Trim();
+            if (rawImg.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
+                var commaIdx = rawImg.IndexOf(',');
+                if (commaIdx > 0)
+                {
+                    var base64Part = rawImg[(commaIdx + 1)..];
+                    var bytes = Convert.FromBase64String(base64Part);
+                    await using var ms = new MemoryStream(bytes);
+                    var redlineKey = $"commissions/{commissionId}/milestone-{milestone.Sequence}-redline-{Guid.NewGuid():N}.png";
+                    redlineUrl = await _storageService.UploadPublicAsync(ms, redlineKey, "image/png", cancellationToken);
+                }
+            }
+            else if (Uri.TryCreate(rawImg, UriKind.Absolute, out _))
+            {
+                redlineUrl = rawImg;
+            }
+        }
+
         milestone.Status = MilestoneStatus.RevisionRequested;
         milestone.RevisionCount += 1;
-        milestone.RevisionFeedback = request.FeedbackComment;
+        milestone.RevisionFeedback = EncodeRevisionFeedback(request.FeedbackComment, redlineUrl, request.RevisionAnnotationsJson);
         milestone.UpdatedAt = DateTimeOffset.UtcNow;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -2240,8 +2262,42 @@ public class CommissionService : ICommissionService
         };
     }
 
+    private const string RevisionMetaPrefix = "\n<!--DIL_REV_META:";
+    private const string RevisionMetaSuffix = "-->";
+
+    private sealed record RevisionMetaPayload(string? ImageUrl, string? AnnotationsJson);
+
+    private static string EncodeRevisionFeedback(string comment, string? imageUrl, string? annotationsJson)
+    {
+        if (string.IsNullOrWhiteSpace(imageUrl) && string.IsNullOrWhiteSpace(annotationsJson))
+            return comment;
+        var json = System.Text.Json.JsonSerializer.Serialize(new RevisionMetaPayload(imageUrl, annotationsJson));
+        return $"{comment}{RevisionMetaPrefix}{json}{RevisionMetaSuffix}";
+    }
+
+    private static (string? Comment, string? ImageUrl, string? AnnotationsJson) DecodeRevisionFeedback(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+            return (raw, null, null);
+        var idx = raw.IndexOf(RevisionMetaPrefix, StringComparison.Ordinal);
+        if (idx < 0 || !raw.EndsWith(RevisionMetaSuffix, StringComparison.Ordinal))
+            return (raw, null, null);
+        var comment = raw[..idx];
+        var json = raw[(idx + RevisionMetaPrefix.Length)..^RevisionMetaSuffix.Length];
+        try
+        {
+            var meta = System.Text.Json.JsonSerializer.Deserialize<RevisionMetaPayload>(json);
+            return (comment, meta?.ImageUrl, meta?.AnnotationsJson);
+        }
+        catch
+        {
+            return (raw, null, null);
+        }
+    }
+
     private static MilestoneDto MapToMilestoneDto(Milestone m)
     {
+        var (comment, revImgUrl, revAnnotations) = DecodeRevisionFeedback(m.RevisionFeedback);
         return new MilestoneDto
         {
             Id = m.Id,
@@ -2256,7 +2312,9 @@ public class CommissionService : ICommissionService
             RevisionCount = m.RevisionCount,
             MaxRevisions = m.MaxRevisions,
             CreatorNote = m.CreatorNote,
-            RevisionFeedback = m.RevisionFeedback,
+            RevisionFeedback = comment,
+            RevisionFeedbackImageUrl = revImgUrl,
+            RevisionAnnotationsJson = revAnnotations,
             SubmittedAt = m.SubmittedAt,
             ApprovedAt = m.ApprovedAt
         };
