@@ -212,6 +212,7 @@ builder.Services.AddHttpClient<IGoogleUserInfoService, GoogleUserInfoService>();
 
 // 3e. UC45 — Notification: ghi DB + đẩy SignalR real-time
 builder.Services.AddScoped<INotificationPublisher, SignalRNotificationPublisher>();
+builder.Services.AddScoped<IEventSubmissionRealtimePublisher, SignalREventSubmissionRealtimePublisher>();
 
 // 3f. UC50 — Voucher: kiểm tra mã dùng chung (checkout, redeem)
 builder.Services.AddScoped<IVoucherCheckService, VoucherCheckService>();

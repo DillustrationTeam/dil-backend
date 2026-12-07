@@ -15,10 +15,14 @@ public class WithdrawSubmissionCommandHandler
     : IRequestHandler<WithdrawSubmissionCommand, (bool Success, string[] Errors)>
 {
     private readonly IApplicationDbContext _db;
+    private readonly IEventSubmissionRealtimePublisher? _realtimePublisher;
 
-    public WithdrawSubmissionCommandHandler(IApplicationDbContext db)
+    public WithdrawSubmissionCommandHandler(
+        IApplicationDbContext db,
+        IEventSubmissionRealtimePublisher? realtimePublisher = null)
     {
         _db = db;
+        _realtimePublisher = realtimePublisher;
     }
 
     public async Task<(bool Success, string[] Errors)> Handle(
@@ -120,6 +124,16 @@ public class WithdrawSubmissionCommandHandler
         // 6. Xóa bài nộp khỏi sự kiện
         _db.EventSubmissions.Remove(submission);
         await _db.SaveChangesAsync(cancellationToken);
+
+        if (_realtimePublisher != null)
+        {
+            await _realtimePublisher.PublishSubmissionChangedAsync(
+                submission.SubmitterId,
+                submission.EventId,
+                submission.Id,
+                "Withdrawn",
+                cancellationToken);
+        }
 
         return (true, Array.Empty<string>());
     }
