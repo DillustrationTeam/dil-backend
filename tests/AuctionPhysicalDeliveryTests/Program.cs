@@ -78,9 +78,12 @@ class Program
             var db = CreateInMemoryDbContext("TestDb_TC02");
             var notifications = new FakeNotificationPublisher();
             var walletService = new WalletService(db);
-            var moneyService = new AuctionMoneyService(walletService);
+            var moneyService = new AuctionMoneyService(walletService, NullLogger<AuctionMoneyService>.Instance);
+            var penaltyService = new AuctionPenaltyService(
+                db, walletService, notifications, NullLogger<AuctionPenaltyService>.Instance);
             var settlementService = new AuctionSettlementService(
-                db, walletService, moneyService, notifications, NullLogger<AuctionSettlementService>.Instance);
+                db, walletService, moneyService, penaltyService, notifications,
+                NullLogger<AuctionSettlementService>.Instance);
 
             var sellerId = Guid.NewGuid();
             var winnerId = Guid.NewGuid();
@@ -334,9 +337,12 @@ class Program
             Console.WriteLine("\n--- TC-06: Người thắng từ chối tranh vật lý -> Giải ngân ngay ---");
             var dbDecline = CreateInMemoryDbContext("TestDb_TC06");
             var walletServiceDecline = new WalletService(dbDecline);
-            var moneyServiceDecline = new AuctionMoneyService(walletServiceDecline);
+            var moneyServiceDecline = new AuctionMoneyService(walletServiceDecline, NullLogger<AuctionMoneyService>.Instance);
+            var penaltyServiceDecline = new AuctionPenaltyService(
+                dbDecline, walletServiceDecline, notifications, NullLogger<AuctionPenaltyService>.Instance);
             var declineSettlement = new AuctionSettlementService(
-                dbDecline, walletServiceDecline, moneyServiceDecline, notifications, NullLogger<AuctionSettlementService>.Instance);
+                dbDecline, walletServiceDecline, moneyServiceDecline, penaltyServiceDecline, notifications,
+                NullLogger<AuctionSettlementService>.Instance);
 
             var seller3Id = Guid.NewGuid();
             var declineAuction = new Auction
