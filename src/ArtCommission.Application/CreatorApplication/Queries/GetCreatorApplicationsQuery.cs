@@ -57,6 +57,7 @@ public class GetCreatorApplicationsQueryHandler
                 ApplicantName = c.Applicant != null ? c.Applicant.FullName : string.Empty,
                 ApplicantUsername = c.Applicant != null ? (c.Applicant.UserName ?? string.Empty) : string.Empty,
                 ApplicantEmail = c.Applicant != null ? (c.Applicant.Email ?? string.Empty) : string.Empty,
+                ApplicantAvatarUrl = c.Applicant != null ? c.Applicant.AvatarUrl : null,
                 PrimaryStyle = c.PrimaryStyle,
                 PortfolioLinks = c.PortfolioLinks,
                 SpeedpaintVideoUrls = c.SpeedpaintVideoUrls,

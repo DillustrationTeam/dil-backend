@@ -57,6 +57,7 @@ public class GoogleUserInfoService : IGoogleUserInfoService
         var sub = root.TryGetProperty("sub", out var subEl) ? subEl.GetString() : null;
         var email = root.TryGetProperty("email", out var emailEl) ? emailEl.GetString() : null;
         var name = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null;
+        var picture = root.TryGetProperty("picture", out var pictureEl) ? pictureEl.GetString() : null;
         var emailVerified = ReadBoolLoosely(root, "email_verified");
 
         if (string.IsNullOrWhiteSpace(sub) || string.IsNullOrWhiteSpace(email))
@@ -64,7 +65,7 @@ public class GoogleUserInfoService : IGoogleUserInfoService
             return null;
         }
 
-        return new GoogleUserInfo(sub, email, emailVerified, name);
+        return new GoogleUserInfo(sub, email, emailVerified, name, picture);
     }
 
     /// <summary>Google trả "email_verified" là bool JSON thật ở /userinfo nhưng là chuỗi "true"/"false" ở /tokeninfo — parse phòng thủ cả hai dạng.</summary>

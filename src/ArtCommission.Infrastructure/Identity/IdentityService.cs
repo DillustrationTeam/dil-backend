@@ -469,7 +469,7 @@ public class IdentityService : IIdentityService
     }
 
     public async Task<(bool Success, UserDto? User, string[] Roles, ExternalRegistrationPendingDto? PendingRegistration, string[] Errors)> AuthenticateOrRegisterExternalAsync(
-        string provider, string providerKey, string email, bool emailVerified, string? fullName,
+        string provider, string providerKey, string email, bool emailVerified, string? fullName, string? avatarUrl = null,
         CancellationToken cancellationToken = default)
     {
         // 1. Đã từng link provider này trước đó -> user quay lại, đăng nhập luôn.
@@ -516,7 +516,7 @@ public class IdentityService : IIdentityService
 
         // 3. Chưa từng có tài khoản nào -> KHÔNG tạo ngay (tránh tài khoản không mật khẩu).
         // Trả về pending để FE hiển thị form username + password, hoàn tất ở RegisterExternalUserAsync.
-        var pending = new ExternalRegistrationPendingDto(provider, providerKey, email, emailVerified, fullName);
+        var pending = new ExternalRegistrationPendingDto(provider, providerKey, email, emailVerified, fullName, avatarUrl);
         return (true, null, Array.Empty<string>(), pending, Array.Empty<string>());
     }
 
@@ -528,7 +528,7 @@ public class IdentityService : IIdentityService
 
     public async Task<(bool Success, UserDto? User, string[] Roles, string[] Errors)> RegisterExternalUserAsync(
         string provider, string providerKey, string email, bool emailVerified, string? fullName,
-        string username, string password, CancellationToken cancellationToken = default)
+        string username, string password, string? avatarUrl = null, CancellationToken cancellationToken = default)
     {
         // Re-check tại thời điểm hoàn tất (không chỉ lúc GenerateTicket) để tránh race condition:
         // provider login hoặc email đã được tài khoản khác chiếm trong lúc user điền form.
@@ -559,6 +559,7 @@ public class IdentityService : IIdentityService
             NormalizedLoginUsername = normalizedUsername,
             FullName = fullName ?? username.Trim(),
             IsVerified = emailVerified,
+            AvatarUrl = avatarUrl,
             CreatedAt = DateTimeOffset.UtcNow
         };
 

@@ -42,7 +42,7 @@ public class GoogleAuthCommandHandler : IRequestHandler<GoogleAuthCommand, (bool
         }
 
         var (success, user, roles, pendingRegistration, errors) = await _identityService.AuthenticateOrRegisterExternalAsync(
-            "Google", googleUser.Sub, googleUser.Email, googleUser.EmailVerified, googleUser.Name, cancellationToken);
+            "Google", googleUser.Sub, googleUser.Email, googleUser.EmailVerified, googleUser.Name, googleUser.Picture, cancellationToken);
 
         if (!success)
         {
@@ -56,7 +56,8 @@ public class GoogleAuthCommandHandler : IRequestHandler<GoogleAuthCommand, (bool
                 pendingRegistration.ProviderKey,
                 pendingRegistration.Email,
                 pendingRegistration.EmailVerified,
-                pendingRegistration.FullName);
+                pendingRegistration.FullName,
+                pendingRegistration.AvatarUrl);
 
             return (true, null, false, null, null, true, registrationTicket, false, null,
                 pendingRegistration.Email, pendingRegistration.FullName, Array.Empty<string>());

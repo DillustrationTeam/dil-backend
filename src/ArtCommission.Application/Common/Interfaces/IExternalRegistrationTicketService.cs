@@ -7,7 +7,7 @@ namespace ArtCommission.Application.Common.Interfaces;
 /// </summary>
 public interface IExternalRegistrationTicketService
 {
-    string GenerateTicket(string provider, string providerKey, string email, bool emailVerified, string? fullName);
+    string GenerateTicket(string provider, string providerKey, string email, bool emailVerified, string? fullName, string? avatarUrl = null);
 
     bool TryValidateTicket(
         string ticket,
@@ -15,5 +15,6 @@ public interface IExternalRegistrationTicketService
         out string providerKey,
         out string email,
         out bool emailVerified,
-        out string? fullName);
+        out string? fullName,
+        out string? avatarUrl);
 }

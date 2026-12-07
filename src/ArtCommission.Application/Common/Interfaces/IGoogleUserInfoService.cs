@@ -10,4 +10,4 @@ public interface IGoogleUserInfoService
     Task<GoogleUserInfo?> GetUserInfoAsync(string accessToken, CancellationToken cancellationToken = default);
 }
 
-public record GoogleUserInfo(string Sub, string Email, bool EmailVerified, string? Name);
+public record GoogleUserInfo(string Sub, string Email, bool EmailVerified, string? Name, string? Picture);
