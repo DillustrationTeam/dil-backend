@@ -35,32 +35,63 @@ public class CloudflareR2StorageService : IStorageService
 
     public async Task<string> UploadPublicAsync(Stream stream, string key, string contentType, CancellationToken ct = default)
     {
-        var request = new PutObjectRequest
+        var (uploadStream, isBuffered) = await EnsureSeekableAsync(stream, ct);
+        try
         {
-            BucketName = _publicBucket,
-            Key = key,
-            InputStream = stream,
-            AutoCloseStream = false,
-            ContentType = contentType,
-            DisablePayloadSigning = true
-        };
-        await _s3Client.PutObjectAsync(request, ct);
-        return $"{_publicDomain}/{key.TrimStart('/')}";
+            var request = new PutObjectRequest
+            {
+                BucketName = _publicBucket,
+                Key = key,
+                InputStream = uploadStream,
+                AutoCloseStream = false,
+                ContentType = contentType,
+                DisablePayloadSigning = true
+            };
+            await _s3Client.PutObjectAsync(request, ct);
+            return $"{_publicDomain}/{key.TrimStart('/')}";
+        }
+        finally
+        {
+            if (isBuffered) await uploadStream.DisposeAsync();
+        }
     }
 
     public async Task<string> UploadPrivateAsync(Stream stream, string key, string contentType, CancellationToken ct = default)
     {
-        var request = new PutObjectRequest
+        var (uploadStream, isBuffered) = await EnsureSeekableAsync(stream, ct);
+        try
         {
-            BucketName = _privateBucket,
-            Key = key,
-            InputStream = stream,
-            AutoCloseStream = false,
-            ContentType = contentType,
-            DisablePayloadSigning = true
-        };
-        await _s3Client.PutObjectAsync(request, ct);
-        return key;
+            var request = new PutObjectRequest
+            {
+                BucketName = _privateBucket,
+                Key = key,
+                InputStream = uploadStream,
+                AutoCloseStream = false,
+                ContentType = contentType,
+                DisablePayloadSigning = true
+            };
+            await _s3Client.PutObjectAsync(request, ct);
+            return key;
+        }
+        finally
+        {
+            if (isBuffered) await uploadStream.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// AWS SDK cần biết content length trước khi ký request PutObject. Stream đọc thẳng từ
+    /// GetObjectAsync (vd ảnh tạm AI phác thảo) không hỗ trợ seek/Length và sẽ ném
+    /// "Could not determine content length" nếu đưa thẳng vào PutObjectRequest — buffer ra
+    /// MemoryStream (có Length) trước khi upload.
+    /// </summary>
+    private static async Task<(Stream Stream, bool IsBuffered)> EnsureSeekableAsync(Stream stream, CancellationToken ct)
+    {
+        if (stream.CanSeek) return (stream, false);
+        var buffered = new MemoryStream();
+        await stream.CopyToAsync(buffered, ct);
+        buffered.Position = 0;
+        return (buffered, true);
     }
 
     public async Task<Stream?> OpenPrivateReadAsync(string privateKey, CancellationToken ct = default)
