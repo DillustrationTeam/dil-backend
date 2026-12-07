@@ -1,8 +1,10 @@
 using ArtCommission.Application.Common.Interfaces;
 using ArtCommission.Application.Concurrency;
 using ArtCommission.Application.Dispute.SubmissionDispute.Validators;
+using ArtCommission.Domain.Enums;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using INotificationPublisher = ArtCommission.Application.Notifications.Common.INotificationPublisher;
 
 namespace ArtCommission.Application.Dispute.SubmissionDispute.Commands;
 
@@ -17,10 +19,14 @@ public class ResolveSubmissionDisputeCommandHandler
     : IRequestHandler<ResolveSubmissionDisputeCommand, (bool Success, string Message, string[] Errors)>
 {
     private readonly IApplicationDbContext _db;
+    private readonly INotificationPublisher? _notifPublisher;
 
-    public ResolveSubmissionDisputeCommandHandler(IApplicationDbContext db)
+    public ResolveSubmissionDisputeCommandHandler(
+        IApplicationDbContext db,
+        INotificationPublisher? notifPublisher = null)
     {
         _db = db;
+        _notifPublisher = notifPublisher;
     }
 
     public async Task<(bool Success, string Message, string[] Errors)> Handle(
@@ -55,6 +61,7 @@ public class ResolveSubmissionDisputeCommandHandler
                 }
 
                 var dispute = await _db.SubmissionDisputes
+                    .Include(d => d.Event)
                     .Include(d => d.Submission)
                         .ThenInclude(s => s!.Artwork)
                     .FirstOrDefaultAsync(d => d.Id == request.DisputeId, cancellationToken);
@@ -151,6 +158,39 @@ public class ResolveSubmissionDisputeCommandHandler
                 if (tx != null)
                 {
                     await tx.CommitAsync(cancellationToken);
+                }
+
+                if (string.Equals(request.Resolution, "Disqualify", StringComparison.OrdinalIgnoreCase)
+                    && dispute.Submission != null
+                    && _notifPublisher != null)
+                {
+                    try
+                    {
+                        var subTitle = string.IsNullOrWhiteSpace(dispute.Submission.Title)
+                            ? "Bài dự thi"
+                            : dispute.Submission.Title;
+                        var eventTitle = string.IsNullOrWhiteSpace(dispute.Event?.Title)
+                            ? "Sự kiện"
+                            : dispute.Event.Title;
+                        var reasonSuffix = string.IsNullOrWhiteSpace(request.Note)
+                            ? string.Empty
+                            : $" Lý do: {request.Note.Trim()}";
+
+                        await _notifPublisher.PublishAsync(
+                            userId: dispute.Submission.SubmitterId,
+                            notificationType: NotificationType.DisputeStatusChanged,
+                            title: "Bài dự thi đã bị truất quyền thi đấu",
+                            body: $"Bài dự thi \"{subTitle}\" trong sự kiện \"{eventTitle}\" đã bị truất quyền thi đấu.{reasonSuffix}",
+                            refType: "Event",
+                            refId: dispute.EventId,
+                            channel: NotificationChannel.InApp,
+                            dedupKey: $"SubmissionDisqualified:{dispute.Submission.Id}:{dispute.Id}",
+                            cancellationToken: cancellationToken);
+                    }
+                    catch
+                    {
+                        // Không làm gián đoạn kết quả phân xử nếu gửi thông báo thất bại
+                    }
                 }
 
                 string message = isDismissed
