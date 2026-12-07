@@ -35,13 +35,13 @@ public class CompleteGoogleRegistrationCommandHandler : IRequestHandler<Complete
     public async Task<(bool Success, AuthResponseDto? AuthResponse, string[] Errors)> Handle(CompleteGoogleRegistrationCommand request, CancellationToken cancellationToken)
     {
         if (!_externalRegistrationTicketService.TryValidateTicket(
-            request.RegistrationTicket, out var provider, out var providerKey, out var email, out var emailVerified, out var fullName))
+            request.RegistrationTicket, out var provider, out var providerKey, out var email, out var emailVerified, out var fullName, out var avatarUrl))
         {
             return (false, null, new[] { "Your Google sign-up session has expired. Please try again." });
         }
 
         var (registerSuccess, user, roles, registerErrors) = await _identityService.RegisterExternalUserAsync(
-            provider, providerKey, email, emailVerified, fullName, request.Username, request.Password, cancellationToken);
+            provider, providerKey, email, emailVerified, fullName, request.Username, request.Password, avatarUrl, cancellationToken);
 
         if (!registerSuccess || user == null)
         {
