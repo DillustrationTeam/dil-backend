@@ -248,10 +248,35 @@ public class CommissionService : ICommissionService
             var summaries = new List<ArtCommission.Application.Commission.DTOs.AiReferenceImageSummaryDto>();
             foreach (var aiImage in aiImages)
             {
-                var sourceStream = await _storageService.OpenPrivateReadAsync(aiImage.TempStorageKey, cancellationToken)
-                    ?? throw new ArgumentException("Không tìm thấy ảnh AI phác thảo đã sinh, vui lòng thử lại.");
+                Stream? sourceStream;
+                try
+                {
+                    sourceStream = await _storageService.OpenPrivateReadAsync(aiImage.TempStorageKey, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Failed to read AI reference temp image {ImageId} (key {Key}) while creating commission.", aiImage.Id, aiImage.TempStorageKey);
+                    throw new ArgumentException("Không thể tải ảnh AI phác thảo lúc này, vui lòng thử lại.");
+                }
+
+                if (sourceStream is null)
+                    throw new ArgumentException("Không tìm thấy ảnh AI phác thảo đã sinh, vui lòng thử lại.");
+
                 var key = $"commissions/{commission.Id}/ai-reference/{aiImage.Id:N}.png";
-                var url = await _storageService.UploadPublicAsync(sourceStream, key, "image/png", cancellationToken);
+                string url;
+                try
+                {
+                    await using (sourceStream)
+                    {
+                        url = await _storageService.UploadPublicAsync(sourceStream, key, "image/png", cancellationToken);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Failed to upload AI reference image {ImageId} to {Key} while creating commission.", aiImage.Id, key);
+                    throw new ArgumentException("Không thể lưu ảnh AI phác thảo lúc này, vui lòng thử lại.");
+                }
+
                 aiImage.PermanentUrl = url;
                 aiImage.CommissionId = commission.Id;
                 summaries.Add(new ArtCommission.Application.Commission.DTOs.AiReferenceImageSummaryDto(url, aiImage.LabelVi, aiImage.LabelEn));

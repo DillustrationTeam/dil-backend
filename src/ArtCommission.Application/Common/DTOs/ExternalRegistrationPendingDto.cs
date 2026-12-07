@@ -9,5 +9,6 @@ public record ExternalRegistrationPendingDto(
     string ProviderKey,
     string Email,
     bool EmailVerified,
-    string? FullName
+    string? FullName,
+    string? AvatarUrl
 );
