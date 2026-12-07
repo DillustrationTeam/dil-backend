@@ -692,6 +692,10 @@ if (!isDocumentGeneration)
             "milestone-auto-accept",
             job => job.RunAsync(CancellationToken.None),
             Cron.Minutely);
+        recurringJobManager.AddOrUpdate<CommissionDeliveryAutoCompleteJob>(
+            "commission-delivery-auto-complete",
+            job => job.RunAsync(CancellationToken.None),
+            Cron.Minutely);
         recurringJobManager.AddOrUpdate<AiReferenceTempCleanupJob>(
             "ai-reference-temp-cleanup",
             job => job.RunAsync(CancellationToken.None),

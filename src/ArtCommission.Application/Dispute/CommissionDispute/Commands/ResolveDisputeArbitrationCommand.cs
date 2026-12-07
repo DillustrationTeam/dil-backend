@@ -101,6 +101,7 @@ public class ResolveDisputeArbitrationCommandHandler
                 PlatformConfigKeys.PlatformFeePercent, 10.0m, cancellationToken);
             decimal platformFee = Math.Round(creatorGrossAmount * (feePercent / 100m), 2);
             decimal creatorPayAmount = Math.Max(0m, creatorGrossAmount - platformFee);
+            bool usedCreatorHold = false;
 
             if (totalLockedEscrow > 0)
             {
@@ -172,6 +173,68 @@ public class ResolveDisputeArbitrationCommandHandler
                         cancellationToken);
                 }
             }
+            else
+            {
+                // Tranh chấp phát sinh sau khi milestone cuối đã duyệt (ở trạng thái Delivered):
+                // tiền mốc cuối đang tạm giữ trong LockedBalance của Creator.
+                var creatorWallet = await _walletService.GetOrCreateWalletAsync(creatorUserId, cancellationToken);
+                var holdRows = await _db.WalletTransactions
+                    .AsNoTracking()
+                    .Where(t => t.WalletId == creatorWallet.Id
+                        && !t.IsDeleted
+                        && t.RefType == "Commission"
+                        && t.RefId == commission.Id)
+                    .Select(t => new { t.Type, t.Amount })
+                    .ToListAsync(cancellationToken);
+
+                var creatorHeld = holdRows.Where(t => t.Type == WalletTransactionType.EscrowHold).Sum(t => t.Amount)
+                                - holdRows.Where(t => t.Type == WalletTransactionType.RefundFromHold).Sum(t => t.Amount)
+                                - holdRows.Where(t => t.Type == WalletTransactionType.EscrowRelease).Sum(t => t.Amount);
+                var effectiveCreatorHeld = Math.Min(creatorWallet.LockedBalance, Math.Max(0m, creatorHeld));
+
+                if (effectiveCreatorHeld > 0)
+                {
+                    usedCreatorHold = true;
+                    var clientWallet = await _walletService.GetOrCreateWalletAsync(commission.ClientId, cancellationToken);
+                    clientRefundAmount = Math.Round(effectiveCreatorHeld * (request.ClientRefundPercent / 100m), 2);
+                    creatorGrossAmount = effectiveCreatorHeld - clientRefundAmount;
+                    platformFee = 0m;
+                    creatorPayAmount = creatorGrossAmount;
+
+                    if (creatorGrossAmount > 0)
+                    {
+                        await _walletService.RefundHeldFundsAsync(
+                            creatorWallet,
+                            WalletTransactionType.RefundFromHold,
+                            creatorGrossAmount,
+                            "Commission",
+                            commission.Id,
+                            $"Mở khoá phần tiền mốc cuối cho Creator theo phán quyết tranh chấp (Mã vụ: {dispute.Id}): {request.AdminNote}",
+                            cancellationToken);
+                    }
+
+                    if (clientRefundAmount > 0)
+                    {
+                        await _walletService.ReleaseFundsAsync(
+                            creatorWallet,
+                            WalletTransactionType.EscrowRelease,
+                            clientRefundAmount,
+                            "Commission",
+                            commission.Id,
+                            $"Thu hồi {request.ClientRefundPercent}% tiền tạm giữ mốc cuối để hoàn về Client (Mã vụ: {dispute.Id}): {request.AdminNote}",
+                            cancellationToken);
+
+                        await _walletService.CreditAsync(
+                            clientWallet,
+                            WalletTransactionType.Refund,
+                            clientRefundAmount,
+                            "Commission",
+                            commission.Id,
+                            $"Hoàn {request.ClientRefundPercent}% tiền từ khoản tạm giữ nghiệm thu file gốc (Mã vụ: {dispute.Id}): {request.AdminNote}",
+                            cancellationToken);
+                    }
+                }
+            }
 
             // Cập nhật Commission.EscrowStatus sang Refunded / Released / Split
             if (request.ClientRefundPercent >= 100m)
@@ -198,7 +261,14 @@ public class ResolveDisputeArbitrationCommandHandler
             }
 
             commission.EscrowHeldAmount = 0m;
-            commission.DisbursedAmount += creatorPayAmount;
+            if (usedCreatorHold)
+            {
+                commission.DisbursedAmount = Math.Max(0m, commission.DisbursedAmount - clientRefundAmount);
+            }
+            else
+            {
+                commission.DisbursedAmount += creatorPayAmount;
+            }
             commission.UpdatedAt = DateTimeOffset.UtcNow;
 
             // Cập nhật Dispute.Status = "Resolved", Resolution, ResolvedAt = DateTimeOffset.UtcNow

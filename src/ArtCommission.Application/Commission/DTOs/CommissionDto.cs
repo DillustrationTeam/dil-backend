@@ -57,7 +57,7 @@ public class CommissionDetailDto : CommissionDto
 }
 
 public sealed record FinalDownloadDto(string DownloadUrl, DateTimeOffset ExpiresAt);
-public sealed record DeliverableFileDto(string Id, string Name, long SizeBytes, string Sha256, DateTimeOffset UploadedAt);
+public sealed record DeliverableFileDto(string Id, string Name, long SizeBytes, string Sha256, DateTimeOffset UploadedAt, string? PreviewUrl = null);
 public sealed record DeliverablesManifestDto(string Version, long TotalBytes, IReadOnlyList<DeliverableFileDto> Files);
 
 public sealed record RespondCancellationRequest(bool Approve);

@@ -68,7 +68,8 @@ internal static class TieredEscrowAndAutoAcceptChecks
 
         var notifications = new TestNotificationPublisher();
         var storage = new TestStorage();
-        var service = new CommissionService(db, new WalletService(db), new TestWatermark(), storage, new VoucherCheckService(db), notifications);
+        var walletSvc = new WalletService(db);
+        var service = new CommissionService(db, walletSvc, new TestWatermark(), storage, new VoucherCheckService(db), notifications);
         var checks = 0;
 
         void Equal<T>(T expected, T actual, string name)
@@ -210,6 +211,9 @@ internal static class TieredEscrowAndAutoAcceptChecks
         Equal("Released", afterFinalAuto!.EscrowStatus, "final stage 72h auto-accept releases escrow cleanly");
         Equal(0m, afterFinalAuto.EscrowHeldAmount, "no escrow held after final stage release");
         Equal(2_820_000m, afterFinalAuto.DisbursedAmount, "all staged payouts + add-on disbursed (2.82M)");
+        var creatorWalletAfterFinal = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == creatorId);
+        Equal(1_200_000m, creatorWalletAfterFinal.LockedBalance, "final stage payout is held in creator LockedBalance until final delivery completion");
+        Equal(1_620_000m, creatorWalletAfterFinal.Balance, "previous stages remain available in creator Balance");
 
         MemoryStream MakeValidPng() { using var img = new Image<Rgba32>(2, 2); var ms = new MemoryStream(); img.SaveAsPng(ms); ms.Position = 0; return ms; }
         MemoryStream MakeValidPsd() => new([0x38, 0x42, 0x50, 0x53, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
@@ -249,6 +253,8 @@ internal static class TieredEscrowAndAutoAcceptChecks
         var psdFile = initialManifest.Files.Single(f => f.Name == "master.psd");
         var psdDownload = await service.GetFinalDownloadUrlAsync(large.Id, clientId, psdFile.Id);
         Equal(true, psdDownload.DownloadUrl.Contains("master.psd"), "individual file download targets master.psd directly without zip");
+        Equal(true, db.ArtworkWatermarkReceipts.Any(r => r.CommissionId == large.Id && r.WatermarkType == "FinalDownloadAudit" && r.ViewerUserId == clientId),
+            "client final download records FinalDownloadAudit receipt");
 
         var zipAllDownload = await service.GetFinalDownloadUrlAsync(large.Id, clientId);
         var zipBundleKey = zipAllDownload.DownloadUrl.Replace("https://example.test/", "");
@@ -273,6 +279,11 @@ internal static class TieredEscrowAndAutoAcceptChecks
             "anti-bait-and-switch blocks completion with stale manifest version");
         var completedLarge = await service.CompleteCommissionAsync(large.Id, clientId, latestManifest.Version);
         Equal("Completed", completedLarge.Status, "staged large order completes with latest manifest version");
+        var creatorWalletAfterComplete = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == creatorId);
+        Equal(0m, creatorWalletAfterComplete.LockedBalance, "completing commission unlocks creator final hold");
+        Equal(2_820_000m, creatorWalletAfterComplete.Balance, "completing commission moves final payout to creator Balance");
+        Equal(0, (await walletSvc.VerifyLedgerConsistencyAsync(creatorWalletAfterComplete.Id)).Count,
+            "creator wallet ledger stays 100% consistent after hold and release");
         await Rejected(() => service.DeliverFinalWorkAsync(large.Id, MakeValidPng(), "image/png", "late.png", creatorId),
             "creator cannot upload deliverables after client completes");
         await Rejected(() => service.DeleteDeliverableFileAsync(large.Id, psdFile.Id, creatorId),
@@ -394,6 +405,47 @@ internal static class TieredEscrowAndAutoAcceptChecks
         await service.RespondCommissionAsync(unlim2.Id, new RespondCommissionRequest { Action = "Accept" }, creatorId);
         var rateUnlim = await rateHandler.Handle(new GetCreatorRateCardQuery(profile.Id), default);
         Equal(2, rateUnlim.Data!.Single(x => x.Id == unlimitedPkgId).ActiveOrderCount, "unlimited package tracks active orders without blocking");
+
+        // 6) 72h Delivered -> Completed auto-complete job + creator hold release:
+        var autoCompleteOrder = await service.CreateCommissionAsync(new CreateCommissionRequest
+        {
+            CreatorId = profile.Id, PackageId = smallPkgId, Title = "Auto-complete delivery test"
+        }, clientId);
+        await service.RespondCommissionAsync(autoCompleteOrder.Id, new RespondCommissionRequest { Action = "Accept" }, creatorId);
+        await service.AcceptWorkroomTermsAsync(autoCompleteOrder.Id, clientId);
+        await service.AcceptWorkroomTermsAsync(autoCompleteOrder.Id, creatorId);
+        await service.DepositEscrowAsync(autoCompleteOrder.Id, clientId, "Wallet");
+        var acDetail = await service.GetCommissionByIdAsync(autoCompleteOrder.Id, clientId);
+        foreach (var ms in acDetail!.Milestones.OrderBy(m => m.Sequence))
+        {
+            await service.SubmitMilestoneWipAsync(autoCompleteOrder.Id, ms.Id, "ok", MakeValidPng(), "image/png", creatorId);
+            await service.ApproveMilestoneAsync(autoCompleteOrder.Id, ms.Id, clientId);
+        }
+        await service.DeliverFinalWorkAsync(autoCompleteOrder.Id, MakeValidPng(), "image/png", "final-auto.png", creatorId);
+        var creatorLockedBeforeAutoComplete = (await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == creatorId)).LockedBalance;
+        Equal(200_000m, creatorLockedBeforeAutoComplete, "final milestone (200k) held while awaiting client acceptance");
+
+        // Under 72h -> stays Delivered
+        await service.ProcessDeliveredAutoCompleteDeadlinesAsync();
+        Equal("Delivered", (await service.GetCommissionByIdAsync(autoCompleteOrder.Id, clientId))!.Status,
+            "delivered order under 72h is not auto-completed");
+
+        // Past 72h -> auto-completes and unlocks creator hold
+        var acEntity = await db.Commissions.SingleAsync(c => c.Id == autoCompleteOrder.Id);
+        acEntity.UpdatedAt = DateTimeOffset.UtcNow.AddHours(-72).AddMinutes(-1);
+        await db.SaveChangesAsync();
+        await service.ProcessDeliveredAutoCompleteDeadlinesAsync();
+
+        var acAfter = await service.GetCommissionByIdAsync(autoCompleteOrder.Id, clientId);
+        Equal("Completed", acAfter!.Status, "delivered order past 72h auto-completes");
+        var creatorWalletFinal = await db.Wallets.AsNoTracking().SingleAsync(w => w.UserId == creatorId);
+        Equal(0m, creatorWalletFinal.LockedBalance, "72h auto-complete unlocks creator hold");
+        Equal(0, (await walletSvc.VerifyLedgerConsistencyAsync(creatorWalletFinal.Id)).Count,
+            "creator wallet ledger consistent after 72h auto-complete");
+        Equal(true, notifications.Items.Any(n => n.UserId == clientId && n.DedupKey == $"CommissionAutoCompleted:{autoCompleteOrder.Id}:Client"),
+            "72h auto-complete notifies client");
+        Equal(true, notifications.Items.Any(n => n.UserId == creatorId && n.DedupKey == $"CommissionAutoCompleted:{autoCompleteOrder.Id}:Creator"),
+            "72h auto-complete notifies creator");
 
         Console.WriteLine($"Passed {checks} tiered escrow & 72h auto-accept checks.");
     }

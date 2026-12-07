@@ -650,8 +650,9 @@ public class CommissionService : ICommissionService
         {
             var wipPayload = GenerateNonZeroPayload();
             var wipToken = $"WIP-{commissionId.ToString("N")[..6].ToUpperInvariant()}-M{milestone.Sequence}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+            await using var visibleWipStream = await CommissionPreviewWatermarkHelper.StampPreviewWatermarkAsync(fileStream, cancellationToken);
             var wipResult = await _artworkWatermarkService.CreateReducedMarketplacePreviewAsync(
-                fileStream, wipPayload, wipToken, 1920, cancellationToken);
+                visibleWipStream, wipPayload, wipToken, 960, cancellationToken);
             await using var wipStream = wipResult.ProcessedStream;
             wipStream.Position = 0;
             var wipSha = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(wipStream, cancellationToken)).ToLowerInvariant();
@@ -728,6 +729,9 @@ public class CommissionService : ICommissionService
 
     private async Task ApproveMilestoneCoreAsync(Commission commission, Milestone milestone, Guid clientId, CancellationToken cancellationToken)
     {
+        var isFinalMilestone = commission.Milestones.Count > 0
+            && commission.Milestones.All(m => m.Id == milestone.Id || m.Status == MilestoneStatus.Approved);
+
         var clientWallet = await _walletService.GetOrCreateWalletAsync(clientId, cancellationToken);
         var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
         var creatorWallet = await _walletService.GetOrCreateWalletAsync(creatorUserId, cancellationToken);
@@ -735,6 +739,18 @@ public class CommissionService : ICommissionService
             nameof(Milestone), milestone.Id, "Commission milestone release", cancellationToken);
         await _walletService.CreditAsync(creatorWallet, WalletTransactionType.EscrowReceive, milestone.Price,
             nameof(Milestone), milestone.Id, "Commission milestone earning", cancellationToken);
+
+        if (isFinalMilestone && milestone.Price > 0m)
+        {
+            await _walletService.HoldFundsAsync(
+                creatorWallet,
+                WalletTransactionType.EscrowHold,
+                milestone.Price,
+                nameof(Commission),
+                commission.Id,
+                $"Tạm giữ tiền mốc cuối chờ nghiệm thu file gốc (đơn {commission.Id})",
+                cancellationToken);
+        }
 
         var now = DateTimeOffset.UtcNow;
         milestone.Status = MilestoneStatus.Approved;
@@ -871,11 +887,19 @@ public class CommissionService : ICommissionService
         return ToDeliverablesDto(manifest);
     }
 
-    private static DeliverablesManifestDto ToDeliverablesDto(StoredDeliverablesManifest manifest) =>
+    private DeliverablesManifestDto ToDeliverablesDto(StoredDeliverablesManifest manifest) =>
         new(
             manifest.Version,
             manifest.Files.Sum(f => f.SizeBytes),
-            manifest.Files.Select(f => new DeliverableFileDto(f.Id, f.Name, f.SizeBytes, f.Sha256, f.UploadedAt)).ToList());
+            manifest.Files.Select(f =>
+            {
+                var ext = Path.GetExtension(f.Name).ToLowerInvariant();
+                var isImage = ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp";
+                var previewUrl = isImage
+                    ? _storageService.GeneratePresignedDownloadUrl(f.StorageKey, TimeSpan.FromMinutes(15))
+                    : null;
+                return new DeliverableFileDto(f.Id, f.Name, f.SizeBytes, f.Sha256, f.UploadedAt, previewUrl);
+            }).ToList());
 
     public async Task<CommissionDto> DeliverFinalWorkAsync(Guid id, IReadOnlyList<DeliverableUploadItem> files, Guid creatorId, CancellationToken cancellationToken = default)
     {
@@ -1061,6 +1085,23 @@ public class CommissionService : ICommissionService
             throw new InvalidOperationException("Danh sách tệp bàn giao vừa được họa sĩ thay đổi. Vui lòng tải lại và kiểm tra kỹ trước khi xác nhận hoàn tất.");
         }
 
+        await CompleteCommissionCoreAsync(commission, clientId, cancellationToken);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        var completedCreatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+        await PublishSafeAsync(
+            completedCreatorUserId, NotificationType.CommissionStatusChanged,
+            "Đơn hàng đã hoàn tất",
+            $"Khách hàng đã xác nhận nghiệm thu file hoàn chỉnh cho “{commission.Title}”.",
+            commission.Id, $"CommissionCompleted:{commission.Id}", cancellationToken);
+
+        return MapToDto(commission);
+    }
+
+    private async Task CompleteCommissionCoreAsync(Commission commission, Guid clientId, CancellationToken cancellationToken)
+    {
+        await ReleaseCreatorFinalHoldAsync(commission, cancellationToken);
+
         commission.Status = CommissionStatus.Completed;
         // Gửi email chứng nhận bản quyền số & nghiệm thu cho khách hàng
         try
@@ -1085,17 +1126,42 @@ public class CommissionService : ICommissionService
 
         commission.EscrowStatus = EscrowStatus.Released;
         commission.UpdatedAt = DateTimeOffset.UtcNow;
+    }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+    private async Task ReleaseCreatorFinalHoldAsync(Commission commission, CancellationToken cancellationToken)
+    {
+        var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+        var creatorWallet = await _walletService.FindWalletAsync(creatorUserId, cancellationToken);
+        if (creatorWallet is null || creatorWallet.LockedBalance <= 0m)
+        {
+            return;
+        }
 
-        var completedCreatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
-        await PublishSafeAsync(
-            completedCreatorUserId, NotificationType.CommissionStatusChanged,
-            "Đơn hàng đã hoàn tất",
-            $"Khách hàng đã xác nhận nghiệm thu file hoàn chỉnh cho “{commission.Title}”.",
-            commission.Id, $"CommissionCompleted:{commission.Id}", cancellationToken);
+        var txRows = await _dbContext.WalletTransactions
+            .AsNoTracking()
+            .Where(t => t.WalletId == creatorWallet.Id
+                && !t.IsDeleted
+                && t.RefType == nameof(Commission)
+                && t.RefId == commission.Id)
+            .Select(t => new { t.Type, t.Amount })
+            .ToListAsync(cancellationToken);
 
-        return MapToDto(commission);
+        var held = txRows.Where(t => t.Type == WalletTransactionType.EscrowHold).Sum(t => t.Amount)
+                 - txRows.Where(t => t.Type == WalletTransactionType.RefundFromHold).Sum(t => t.Amount)
+                 - txRows.Where(t => t.Type == WalletTransactionType.EscrowRelease).Sum(t => t.Amount);
+
+        var releaseAmount = Math.Min(held, creatorWallet.LockedBalance);
+        if (releaseAmount > 0m)
+        {
+            await _walletService.RefundHeldFundsAsync(
+                creatorWallet,
+                WalletTransactionType.RefundFromHold,
+                releaseAmount,
+                nameof(Commission),
+                commission.Id,
+                $"Mở khóa tiền mốc cuối sau khi nghiệm thu file hoàn chỉnh ({commission.Title})",
+                cancellationToken);
+        }
     }
 
     public Task<FinalDownloadDto> GetFinalDownloadUrlAsync(Guid id, Guid userId, CancellationToken cancellationToken = default) =>
@@ -1193,6 +1259,31 @@ public class CommissionService : ICommissionService
                     try { if (File.Exists(tempZipPath)) File.Delete(tempZipPath); } catch { }
                 }
             }
+        }
+
+        if (userId == commission.ClientId && commission.Status == CommissionStatus.Delivered)
+        {
+            var downloadedName = string.IsNullOrWhiteSpace(fileId)
+                ? (manifest.Files.Count == 1 ? manifest.Files[0].Name : $"bundle-{manifest.Version}.zip")
+                : (manifest.Files.FirstOrDefault(f => string.Equals(f.Id, fileId, StringComparison.Ordinal))?.Name ?? targetStorageKey);
+            var downloadedSha = string.IsNullOrWhiteSpace(fileId)
+                ? (manifest.Files.Count == 1 ? manifest.Files[0].Sha256 : manifest.Version)
+                : (manifest.Files.FirstOrDefault(f => string.Equals(f.Id, fileId, StringComparison.Ordinal))?.Sha256 ?? string.Empty);
+
+            _dbContext.ArtworkWatermarkReceipts.Add(new ArtworkWatermarkReceipt
+            {
+                CommissionId = id,
+                MilestoneId = lastMilestone?.Id,
+                ReceiptToken = $"DL-{id.ToString("N")[..6].ToUpperInvariant()}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                FileSha256 = downloadedSha,
+                FileName = downloadedName,
+                ViewerUserId = userId,
+                IpAddress = "commission-final-download",
+                WatermarkType = "FinalDownloadAudit",
+                Status = "Active",
+                Notes = $"Client requested final deliverable download at {DateTimeOffset.UtcNow:O}"
+            });
+            await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
         var expiresIn = TimeSpan.FromMinutes(15);
@@ -1387,6 +1478,70 @@ public class CommissionService : ICommissionService
                 await tx.CommitAsync(cancellationToken);
 
             await PublishMilestoneApprovedNotificationsAsync(commission, milestone, isAutoAccepted: true, cancellationToken);
+        }
+    }
+
+    public async Task ProcessDeliveredAutoCompleteDeadlinesAsync(CancellationToken cancellationToken = default)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-72);
+        var dueCommissionIds = await _dbContext.Commissions.AsNoTracking()
+            .Where(c => !c.IsDeleted
+                && c.Status == CommissionStatus.Delivered
+                && c.UpdatedAt <= cutoff
+                && c.EscrowHeldAmount == 0m
+                && c.CancellationRequestStatus != "Pending"
+                && !c.Disputes.Any(d => !d.IsDeleted && d.Status != "Resolved" && d.Status != "Rejected"))
+            .Select(c => c.Id)
+            .ToListAsync(cancellationToken);
+
+        foreach (var commissionId in dueCommissionIds)
+        {
+            await using var tx = await BeginTransactionAsync(cancellationToken);
+            if (_dbContext.Database.IsSqlServer())
+            {
+                await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT [Id] FROM [Commissions] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {commissionId}",
+                    cancellationToken);
+            }
+
+            var commission = await _dbContext.Commissions
+                .Include(c => c.Milestones)
+                .Include(c => c.Disputes)
+                .FirstOrDefaultAsync(c => c.Id == commissionId && !c.IsDeleted, cancellationToken);
+            if (commission is null
+                || commission.Status != CommissionStatus.Delivered
+                || commission.UpdatedAt > DateTimeOffset.UtcNow.AddHours(-72)
+                || commission.EscrowHeldAmount != 0m
+                || commission.CancellationRequestStatus == "Pending"
+                || commission.Milestones.Any(m => !m.IsDeleted && m.Status != MilestoneStatus.Approved)
+                || commission.Disputes.Any(d => !d.IsDeleted && d.Status != "Resolved" && d.Status != "Rejected"))
+            {
+                continue;
+            }
+
+            var lastMilestone = commission.Milestones.OrderByDescending(m => m.Sequence).FirstOrDefault();
+            var manifest = await LoadStoredManifestAsync(lastMilestone, cancellationToken);
+            if (manifest.Files.Count == 0)
+            {
+                continue;
+            }
+
+            await CompleteCommissionCoreAsync(commission, commission.ClientId, cancellationToken);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (tx is not null)
+                await tx.CommitAsync(cancellationToken);
+
+            var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+            await PublishSafeAsync(
+                commission.ClientId, NotificationType.CommissionStatusChanged,
+                "Đơn hàng đã tự động hoàn tất sau 72 giờ",
+                $"Hệ thống đã tự động xác nhận hoàn tất đơn “{commission.Title}” do đã quá 72 giờ kể từ lúc họa sĩ bàn giao tệp gốc.",
+                commission.Id, $"CommissionAutoCompleted:{commission.Id}:Client", cancellationToken);
+            await PublishSafeAsync(
+                creatorUserId, NotificationType.CommissionStatusChanged,
+                "Đơn hàng đã tự động hoàn tất sau 72 giờ",
+                $"Đơn “{commission.Title}” đã tự động hoàn tất và mở khoá tiền mốc cuối về số dư khả dụng của bạn.",
+                commission.Id, $"CommissionAutoCompleted:{commission.Id}:Creator", cancellationToken);
         }
     }
 
