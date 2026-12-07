@@ -36,7 +36,14 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
 
         var commission = dispute.Commission;
 
-        var userIds = new[] { commission.ClientId, commission.CreatorId, dispute.RaisedById }
+        var creatorUserIdFromProfile = await _db.CreatorProfiles
+            .AsNoTracking()
+            .Where(p => p.Id == commission.CreatorId && !p.IsDeleted)
+            .Select(p => p.UserId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var resolvedCreatorUserId = creatorUserIdFromProfile != Guid.Empty ? creatorUserIdFromProfile : commission.CreatorId;
+
+        var userIds = new[] { commission.ClientId, resolvedCreatorUserId, dispute.RaisedById }
             .Distinct()
             .ToList();
 
@@ -46,11 +53,11 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             .ToDictionaryAsync(u => u.Id, u => u, cancellationToken);
 
         users.TryGetValue(commission.ClientId, out var client);
-        users.TryGetValue(commission.CreatorId, out var creator);
+        users.TryGetValue(resolvedCreatorUserId, out var creator);
         users.TryGetValue(dispute.RaisedById, out var raisedBy);
 
         var raisedByRole = dispute.RaisedById == commission.ClientId ? "Client"
-            : dispute.RaisedById == commission.CreatorId ? "Creator"
+            : dispute.RaisedById == resolvedCreatorUserId ? "Creator"
             : "Other";
 
         var evidenceList = new List<string>();
