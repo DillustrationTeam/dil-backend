@@ -101,6 +101,7 @@ var handler = new PlaceBidCommandHandler(
     settlement,
     new WalletService(db),
     new NoopRiskEngine(),
+    new NoopInterestProfileBuilder(),
     NullLogger<PlaceBidCommandHandler>.Instance);
 
 var createHandler = new CreateAuctionCommandHandler(
@@ -713,8 +714,8 @@ static async Task RunSqlServerRaceCheckAsync(string connectionString)
         contextA, new WalletService(contextA), barrierMoney, barrierPenalty, new TestNotificationPublisher(),
         NullLogger<AuctionSettlementService>.Instance);
 
-    var handlerA = new PlaceBidCommandHandler(contextA, barrierMoney, new TestNotificationPublisher(), new TestAuctionRealtimePublisher(), new TestAuctionLifecycleNotifier(), barrierSettlement, new WalletService(contextA), new NoopRiskEngine(), NullLogger<PlaceBidCommandHandler>.Instance);
-    var handlerB = new PlaceBidCommandHandler(contextB, barrierMoney, new TestNotificationPublisher(), new TestAuctionRealtimePublisher(), new TestAuctionLifecycleNotifier(), barrierSettlement, new WalletService(contextB), new NoopRiskEngine(), NullLogger<PlaceBidCommandHandler>.Instance);
+    var handlerA = new PlaceBidCommandHandler(contextA, barrierMoney, new TestNotificationPublisher(), new TestAuctionRealtimePublisher(), new TestAuctionLifecycleNotifier(), barrierSettlement, new WalletService(contextA), new NoopRiskEngine(), new NoopInterestProfileBuilder(), NullLogger<PlaceBidCommandHandler>.Instance);
+    var handlerB = new PlaceBidCommandHandler(contextB, barrierMoney, new TestNotificationPublisher(), new TestAuctionRealtimePublisher(), new TestAuctionLifecycleNotifier(), barrierSettlement, new WalletService(contextB), new NoopRiskEngine(), new NoopInterestProfileBuilder(), NullLogger<PlaceBidCommandHandler>.Instance);
     var results = await Task.WhenAll(
         handlerA.Handle(new PlaceBidCommand(bidderAId, auctionId, 1_000m), default),
         handlerB.Handle(new PlaceBidCommand(bidderBId, auctionId, 1_000m), default));
@@ -845,4 +846,20 @@ sealed class NoopRiskEngine : ArtCommission.Application.Auction.Risk.IRiskEngine
         Guid auctionId, bool hotPathOnly, CancellationToken cancellationToken = default)
         => Task.FromResult(new ArtCommission.Application.Auction.Risk.RiskEvaluationOutcome(
             true, 0m, ArtCommission.Domain.Enums.AuctionRiskLevel.Low, 0, null, false));
+}
+
+/// <summary>
+/// Recommendation stub: <see cref="PlaceBidCommandHandler"/> only asks the profile builder to
+/// invalidate a cache row after a bid. The workflow checks assert on bid/settlement state, so an
+/// empty profile and a no-op invalidation keep them free of recommendation side effects.
+/// </summary>
+sealed class NoopInterestProfileBuilder
+    : ArtCommission.Application.Auction.Recommendation.IInterestProfileBuilder
+{
+    public Task<ArtCommission.Application.Auction.Recommendation.InterestProfile> GetOrBuildAsync(
+        Guid userId, bool forceRebuild, CancellationToken cancellationToken = default)
+        => Task.FromResult(ArtCommission.Application.Auction.Recommendation.InterestProfile.Empty);
+
+    public Task InvalidateAsync(Guid userId, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }
