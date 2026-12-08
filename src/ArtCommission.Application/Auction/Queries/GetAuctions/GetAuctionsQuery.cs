@@ -172,14 +172,41 @@ public class GetAuctionsQueryHandler
 
         // Mặc định ẩn phiên đã huỷ/đã chốt khỏi chợ — người dùng vào chợ để tìm
         // phiên còn đấu được, không phải xem lịch sử.
+        //
+        // `status` nhận DANH SÁCH ngăn cách bởi dấu phẩy (ví dụ
+        // `status=Settled,Completed,AwaitingPhysical`) vì một tab của chợ gom nhiều
+        // trạng thái: tab "Đã hoàn tất" trước đây chỉ gửi `Settled` nên mọi phiên đã
+        // chuyển sang Completed/AwaitingPhysical/InTransit/Expired đều biến mất khỏi
+        // tab, dù vẫn nằm trong DB.
         if (!string.IsNullOrWhiteSpace(request.Status))
         {
-            if (!Enum.TryParse<AuctionStatus>(request.Status, ignoreCase: true, out var status))
+            var statuses = new List<AuctionStatus>();
+
+            foreach (var token in request.Status.Split(
+                         ',',
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                // Từ chối số: `Enum.TryParse("5")` trả về giá trị ordinal, nên "5" sẽ lặng lẽ
+                // thành Expired — client gửi số gần như chắc chắn là lỗi mapping.
+                if (token.All(char.IsDigit)
+                    || !Enum.TryParse<AuctionStatus>(token, ignoreCase: true, out var status)
+                    || !Enum.IsDefined(status))
+                {
+                    return (null, $"Trạng thái không hợp lệ: {token}.");
+                }
+
+                if (!statuses.Contains(status))
+                {
+                    statuses.Add(status);
+                }
+            }
+
+            if (statuses.Count == 0)
             {
                 return (null, $"Trạng thái không hợp lệ: {request.Status}.");
             }
 
-            query = query.Where(a => a.Status == status);
+            query = query.Where(a => statuses.Contains(a.Status));
         }
         else
         {
