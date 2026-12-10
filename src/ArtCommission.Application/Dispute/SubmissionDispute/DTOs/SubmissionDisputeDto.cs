@@ -11,6 +11,8 @@ public class SubmissionDisputeDto
     public Guid RaisedById { get; set; }
     public string? RaisedByName { get; set; }
     public string Category { get; set; } = "Other";
+    /// <summary>Nguồn gốc hồ sơ: "User" (người dùng gửi) hoặc "System" (hệ thống tự phát hiện chênh lệch điểm).</summary>
+    public string Source { get; set; } = "User";
     public string Priority { get; set; } = "Low";        // Derived server-side: Low, Medium, High
     public string Reason { get; set; } = string.Empty;
     public string? EvidenceUrls { get; set; }

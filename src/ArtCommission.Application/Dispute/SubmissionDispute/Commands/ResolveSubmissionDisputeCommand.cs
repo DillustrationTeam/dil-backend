@@ -79,6 +79,14 @@ public class ResolveSubmissionDisputeCommandHandler
 
                 bool isDismissed = string.Equals(request.Resolution, "Dismiss", StringComparison.OrdinalIgnoreCase);
 
+                // Hồ sơ do hệ thống tự sinh chỉ phản ánh chênh lệch điểm chấm, không phải vi phạm
+                // thể lệ / AI / bản quyền — vì vậy không được phép dẫn tới truất quyền bài dự thi.
+                if (Domain.Enums.SubmissionDisputeSource.IsSystem(dispute.Source) &&
+                    string.Equals(request.Resolution, "Disqualify", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, "Hồ sơ chênh lệch điểm do hệ thống tự phát hiện không thể dẫn tới truất quyền bài dự thi.", ["Phân xử không hợp lệ cho hồ sơ tự động."]);
+                }
+
                 dispute.Status = isDismissed ? "Rejected" : "Resolved";
                 dispute.Resolution = request.Resolution.Trim();
                 dispute.Note = request.Note?.Trim();

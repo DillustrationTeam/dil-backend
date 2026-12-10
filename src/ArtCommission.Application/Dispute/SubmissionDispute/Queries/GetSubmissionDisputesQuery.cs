@@ -104,6 +104,7 @@ public class GetSubmissionDisputesQueryHandler
                 RaisedById = d.RaisedById,
                 RaisedByName = user?.FullName ?? user?.UserName ?? "Unknown",
                 Category = string.IsNullOrWhiteSpace(d.Category) ? "Other" : d.Category,
+                Source = Domain.Enums.SubmissionDisputeSource.Normalize(d.Source),
                 Priority = d.Priority,
                 Reason = d.Reason,
                 EvidenceUrls = d.EvidenceUrls,

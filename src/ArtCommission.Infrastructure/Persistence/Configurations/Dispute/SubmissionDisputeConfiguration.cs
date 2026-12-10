@@ -30,6 +30,11 @@ public class SubmissionDisputeConfiguration : IEntityTypeConfiguration<Submissio
             .HasMaxLength(50)
             .HasDefaultValue("Other");
 
+        builder.Property(d => d.Source)
+            .IsRequired()
+            .HasMaxLength(20)
+            .HasDefaultValue(Domain.Enums.SubmissionDisputeSource.User);
+
         builder.Property(d => d.Priority)
             .HasMaxLength(50);
 

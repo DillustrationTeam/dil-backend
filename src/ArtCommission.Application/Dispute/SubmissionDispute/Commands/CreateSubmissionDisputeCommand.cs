@@ -133,6 +133,7 @@ public class CreateSubmissionDisputeCommandHandler
             ArtworkImageUrlSnapshot = submission.Artwork?.ImageUrl ?? submission.Artwork?.ThumbnailUrl,
             RaisedById = request.RaisedById,
             Category = category,
+            Source = Domain.Enums.SubmissionDisputeSource.User,
             Priority = derivedPriority,
             Reason = fullReason,
             EvidenceUrls = serializedEvidence,
