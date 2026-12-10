@@ -236,6 +236,59 @@ public class JuryDisputesController : ApiControllerBase
         return OkEnvelope(new { message });
     }
 
+    /// <summary>
+    /// Trưởng ban giám khảo phân xử hồ sơ chênh lệch điểm do hệ thống tự phát hiện.
+    /// Tự tìm hồ sơ hệ thống đang mở của bài dự thi nên không tạo thêm hồ sơ trùng lặp,
+    /// và không đụng tới các hồ sơ khiếu nại do người dùng gửi.
+    /// </summary>
+    [HttpPost("score-variance/{submissionId:guid}/resolve")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ResolveScoreVarianceDispute(
+        Guid submissionId,
+        [FromBody] ResolveSubmissionDisputeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (CurrentUserId == Guid.Empty)
+        {
+            return UnauthorizedEnvelope();
+        }
+
+        var submission = await _db.EventSubmissions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == submissionId, cancellationToken);
+
+        if (submission == null)
+        {
+            return NotFoundEnvelope("Không tìm thấy bài dự thi yêu cầu.");
+        }
+
+        // Chỉ Trưởng ban giám khảo (Head Jury) hoặc Admin/Mod mới có quyền phân xử
+        bool isHeadJuryOrAdmin = await IsUserHeadJuryOfEventAsync(submission.EventId, CurrentUserId, cancellationToken);
+        if (!isHeadJuryOrAdmin)
+        {
+            return Forbid();
+        }
+
+        var command = new ResolveScoreVarianceDisputeCommand(
+            SubmissionId: submissionId,
+            ModeratorId: CurrentUserId,
+            Resolution: request.Resolution,
+            Note: request.Note
+        );
+
+        var (success, message, errors) = await Mediator.Send(command, cancellationToken);
+        if (!success)
+        {
+            return BadRequestEnvelope(errors);
+        }
+
+        return OkEnvelope(new { message });
+    }
+
     #region Helper Methods
     private const string ScoringDisputeCategory = "ScoreAppeal";
 

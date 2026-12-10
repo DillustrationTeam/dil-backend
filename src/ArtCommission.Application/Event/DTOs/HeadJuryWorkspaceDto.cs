@@ -33,6 +33,8 @@ public sealed record ArbitrationCaseDto
     public string Title { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string? Category { get; set; }
+    /// <summary>Nguồn gốc hồ sơ: "User" (người dùng gửi) hoặc "System" (hệ thống tự phát hiện chênh lệch điểm).</summary>
+    public string Source { get; set; } = "User";
     public string ArtworkImageUrl { get; set; } = string.Empty;
     public decimal DeviationPercent { get; set; }
     public string Notes { get; set; } = string.Empty;

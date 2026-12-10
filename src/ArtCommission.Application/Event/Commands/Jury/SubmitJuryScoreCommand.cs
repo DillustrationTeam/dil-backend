@@ -306,7 +306,7 @@ public class SubmitJuryScoreCommandHandler
                         !d.IsDeleted &&
                         d.EventId == submission.EventId &&
                         d.SubmissionId == submission.Id &&
-                        d.Category == "ScoreAppeal" &&
+                        d.Source == Domain.Enums.SubmissionDisputeSource.System &&
                         (d.Status == "Pending" || d.Status == "UnderReview"),
                         cancellationToken);
 
@@ -335,6 +335,7 @@ public class SubmitJuryScoreCommandHandler
                         SubmissionId = submission.Id,
                         RaisedById = raisedById,
                         Category = "ScoreAppeal",
+                        Source = Domain.Enums.SubmissionDisputeSource.System,
                         Priority = "High",
                         Status = "Pending",
                         Reason = autoReason,
