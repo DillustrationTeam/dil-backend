@@ -54,6 +54,9 @@ public enum NotificationType
     /// <summary>Lời mời tham gia Ban giám khảo sự kiện đã hết hạn.</summary>
     InvitationExpired,
 
+    /// <summary>Sự kiện mà mình được phân công làm giám khảo đã bước sang giai đoạn chấm điểm (Judging).</summary>
+    JuryJudgingPhaseStarted,
+
     /// <summary>Phiên đấu giá bắt đầu, kết thúc hoặc được gia hạn.</summary>
     AuctionLifecycle,
 
@@ -132,6 +135,7 @@ public static class NotificationTypeNames
     public const string InvitationDeclined = nameof(NotificationType.InvitationDeclined);
     public const string InvitationCanceled = nameof(NotificationType.InvitationCanceled);
     public const string InvitationExpired = nameof(NotificationType.InvitationExpired);
+    public const string JuryJudgingPhaseStarted = nameof(NotificationType.JuryJudgingPhaseStarted);
     public const string CommissionStatusChanged = nameof(NotificationType.CommissionStatusChanged);
     public const string EscrowStatusChanged = nameof(NotificationType.EscrowStatusChanged);
     public const string DisputeStatusChanged = nameof(NotificationType.DisputeStatusChanged);
@@ -167,6 +171,7 @@ public static class NotificationTypeNames
         InvitationDeclined,
         InvitationCanceled,
         InvitationExpired,
+        JuryJudgingPhaseStarted,
         CommissionStatusChanged,
         EscrowStatusChanged,
         DisputeStatusChanged,
@@ -257,6 +262,7 @@ public static class NotificationCategoryMap
             NotificationType.InvitationDeclined,
             NotificationType.InvitationCanceled,
             NotificationType.InvitationExpired,
+            NotificationType.JuryJudgingPhaseStarted,
             NotificationType.SubmissionDisputeCreated,
             NotificationType.BugReportReplied,
             // Nhóm kiểm duyệt đấu giá: TRƯỚC ĐÂY 4 loại này không thuộc nhóm nào, nên
