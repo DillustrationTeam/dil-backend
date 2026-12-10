@@ -71,9 +71,26 @@ public class GetDisputeQueueQueryHandler
             return (Array.Empty<DisputeQueueItemDto>(), totalLockedEscrow, totalCount, pendingCount, underReviewCount);
         }
 
-        // Lấy danh sách UserId cần hiển thị (Client, Creator, RaisedBy)
+        // Lấy danh sách CreatorProfile -> UserId để map đúng Creator (Commission.CreatorId là CreatorProfile.Id)
+        var creatorProfileIds = rawDisputes
+            .Select(d => d.Commission.CreatorId)
+            .Distinct()
+            .ToList();
+
+        var creatorProfileToUserId = await _db.CreatorProfiles
+            .AsNoTracking()
+            .Where(p => creatorProfileIds.Contains(p.Id) && !p.IsDeleted)
+            .ToDictionaryAsync(p => p.Id, p => p.UserId, cancellationToken);
+
+        // Lấy danh sách UserId cần hiển thị (Client, Creator.UserId, RaisedBy)
         var userIds = rawDisputes
-            .SelectMany(d => new[] { d.Commission.ClientId, d.Commission.CreatorId, d.RaisedById })
+            .SelectMany(d => new[]
+            {
+                d.Commission.ClientId,
+                creatorProfileToUserId.GetValueOrDefault(d.Commission.CreatorId, d.Commission.CreatorId),
+                d.RaisedById
+            })
+            .Where(id => id != Guid.Empty)
             .Distinct()
             .ToList();
 
@@ -84,12 +101,13 @@ public class GetDisputeQueueQueryHandler
 
         var items = rawDisputes.Select(d =>
         {
+            var creatorUserId = creatorProfileToUserId.GetValueOrDefault(d.Commission.CreatorId, d.Commission.CreatorId);
             users.TryGetValue(d.Commission.ClientId, out var client);
-            users.TryGetValue(d.Commission.CreatorId, out var creator);
+            users.TryGetValue(creatorUserId, out var creator);
             users.TryGetValue(d.RaisedById, out var raisedBy);
 
             var raisedByRole = d.RaisedById == d.Commission.ClientId ? "Client"
-                : d.RaisedById == d.Commission.CreatorId ? "Creator"
+                : d.RaisedById == creatorUserId ? "Creator"
                 : "Other";
 
             return new DisputeQueueItemDto

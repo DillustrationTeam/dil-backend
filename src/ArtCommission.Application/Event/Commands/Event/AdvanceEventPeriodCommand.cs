@@ -1,8 +1,11 @@
 using ArtCommission.Application.Common.Interfaces;
 using ArtCommission.Application.Event.DTOs;
+using ArtCommission.Domain.Entities.Event;
 using ArtCommission.Domain.Enums;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using INotificationPublisher = ArtCommission.Application.Notifications.Common.INotificationPublisher;
 
 namespace ArtCommission.Application.Event.Commands;
 
@@ -15,10 +18,17 @@ public class AdvanceEventPeriodCommandHandler
     : IRequestHandler<AdvanceEventPeriodCommand, (bool Success, EventDetailDto? Data, string[] Errors, string Message)>
 {
     private readonly IApplicationDbContext _db;
+    private readonly INotificationPublisher _notifications;
+    private readonly ILogger<AdvanceEventPeriodCommandHandler> _logger;
 
-    public AdvanceEventPeriodCommandHandler(IApplicationDbContext db)
+    public AdvanceEventPeriodCommandHandler(
+        IApplicationDbContext db,
+        INotificationPublisher notifications,
+        ILogger<AdvanceEventPeriodCommandHandler> logger)
     {
         _db = db;
+        _notifications = notifications;
+        _logger = logger;
     }
 
     public async Task<(bool Success, EventDetailDto? Data, string[] Errors, string Message)> Handle(
@@ -266,6 +276,11 @@ public class AdvanceEventPeriodCommandHandler
         platformEvent.UpdatedAt = now;
         await _db.SaveChangesAsync(cancellationToken);
 
+        if (nextPhase == "Judging")
+        {
+            await NotifyJuriesJudgingStartedAsync(platformEvent, cancellationToken);
+        }
+
         var data = new EventDetailDto
         {
             Id = platformEvent.Id,
@@ -305,5 +320,40 @@ public class AdvanceEventPeriodCommandHandler
         };
 
         return (true, data, Array.Empty<string>(), message);
+    }
+
+    /// <summary>Báo cho mọi giám khảo (kể cả Head Jury) được phân công vào sự kiện biết giai đoạn chấm điểm đã mở.</summary>
+    private async Task NotifyJuriesJudgingStartedAsync(PlatformEvent platformEvent, CancellationToken cancellationToken)
+    {
+        var juryUserIds = await _db.Juries
+            .Where(j => j.EventId == platformEvent.Id && !j.IsDeleted)
+            .Join(
+                _db.CreatorProfiles.Where(c => !c.IsDeleted),
+                jury => jury.CreatorId,
+                creator => creator.Id,
+                (jury, creator) => creator.UserId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        foreach (var userId in juryUserIds)
+        {
+            try
+            {
+                await _notifications.PublishAsync(
+                    userId: userId,
+                    notificationType: NotificationType.JuryJudgingPhaseStarted,
+                    title: "Sự kiện đã bước sang giai đoạn chấm điểm",
+                    body: $"Sự kiện '{platformEvent.Title}' mà bạn được phân công làm giám khảo đã đóng cổng nhận bài và chuyển sang giai đoạn chấm điểm (Judging). Hãy vào chấm điểm các bài dự thi được phân công.",
+                    refType: "EventJury",
+                    refId: platformEvent.Id,
+                    channel: NotificationChannel.InApp,
+                    dedupKey: $"JuryJudgingPhaseStarted:{platformEvent.Id}:{userId}",
+                    cancellationToken: cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Không thể gửi thông báo bắt đầu chấm điểm cho userId={UserId}, eventId={EventId}.", userId, platformEvent.Id);
+            }
+        }
     }
 }

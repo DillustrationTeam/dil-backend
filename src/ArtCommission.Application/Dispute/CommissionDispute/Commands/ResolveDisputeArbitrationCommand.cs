@@ -182,7 +182,7 @@ public class ResolveDisputeArbitrationCommandHandler
                     .AsNoTracking()
                     .Where(t => t.WalletId == creatorWallet.Id
                         && !t.IsDeleted
-                        && t.RefType == "Commission"
+                        && t.RefType == "CommissionFinalHold"
                         && t.RefId == commission.Id)
                     .Select(t => new { t.Type, t.Amount })
                     .ToListAsync(cancellationToken);
@@ -207,7 +207,7 @@ public class ResolveDisputeArbitrationCommandHandler
                             creatorWallet,
                             WalletTransactionType.RefundFromHold,
                             creatorGrossAmount,
-                            "Commission",
+                            "CommissionFinalHold",
                             commission.Id,
                             $"Mở khoá phần tiền mốc cuối cho Creator theo phán quyết tranh chấp (Mã vụ: {dispute.Id}): {request.AdminNote}",
                             cancellationToken);
@@ -219,7 +219,7 @@ public class ResolveDisputeArbitrationCommandHandler
                             creatorWallet,
                             WalletTransactionType.EscrowRelease,
                             clientRefundAmount,
-                            "Commission",
+                            "CommissionFinalHold",
                             commission.Id,
                             $"Thu hồi {request.ClientRefundPercent}% tiền tạm giữ mốc cuối để hoàn về Client (Mã vụ: {dispute.Id}): {request.AdminNote}",
                             cancellationToken);
@@ -228,7 +228,7 @@ public class ResolveDisputeArbitrationCommandHandler
                             clientWallet,
                             WalletTransactionType.Refund,
                             clientRefundAmount,
-                            "Commission",
+                            "CommissionFinalHold",
                             commission.Id,
                             $"Hoàn {request.ClientRefundPercent}% tiền từ khoản tạm giữ nghiệm thu file gốc (Mã vụ: {dispute.Id}): {request.AdminNote}",
                             cancellationToken);

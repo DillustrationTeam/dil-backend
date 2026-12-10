@@ -129,11 +129,12 @@ for (var i = 0; i < normal.Milestones.Length; i++)
     await service.ApproveMilestoneAsync(normal.Id, milestoneId, clientId);
     await Rejected(() => service.ApproveMilestoneAsync(normal.Id, milestoneId, clientId), "duplicate approval");
     var state = await service.GetCommissionByIdAsync(normal.Id, clientId);
-    Equal((i + 1) * 100m, state!.DisbursedAmount, "disbursement stays exact");
+    var expectedDisbursed = i < normalDetail.Milestones.Count - 1 ? (i + 1) * 100m : i * 100m;
+    Equal(expectedDisbursed, state!.DisbursedAmount, "disbursement stays exact");
 }
 var approved = await service.GetCommissionByIdAsync(normal.Id, clientId);
-Equal(0m, approved!.EscrowHeldAmount, "escrow exhausted");
-Equal(EscrowStatus.Released.ToString(), approved.EscrowStatus, "escrow released");
+Equal(100m, approved!.EscrowHeldAmount, "final milestone held in client escrow until final delivery completion");
+Equal(EscrowStatus.PartialReleased.ToString(), approved.EscrowStatus, "escrow partial released while final milestone awaits delivery");
 MemoryStream ValidPngStream() { using var img = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(1, 1); var ms = new MemoryStream(); SixLabors.ImageSharp.ImageExtensions.SaveAsPng(img, ms); ms.Position = 0; return ms; }
 await service.DeliverFinalWorkAsync(normal.Id, ValidPngStream(), "image/png", "final.png", creatorId);
 var deliveryDownload = await service.GetFinalDownloadUrlAsync(normal.Id, clientId);
@@ -145,6 +146,10 @@ try
 }
 catch (KeyNotFoundException) { checks++; }
 await service.CompleteCommissionAsync(normal.Id, clientId);
+var completedNormal = await service.GetCommissionByIdAsync(normal.Id, clientId);
+Equal(0m, completedNormal!.EscrowHeldAmount, "escrow exhausted after completion");
+Equal(EscrowStatus.Released.ToString(), completedNormal.EscrowStatus, "escrow released after completion");
+Equal(300m, completedNormal.DisbursedAmount, "full disbursement after completion");
 Equal(deliveryDownload.DownloadUrl, (await service.GetFinalDownloadUrlAsync(normal.Id, clientId)).DownloadUrl, "delivery remains available after completion");
 await service.CreateReviewAsync(normal.Id, new CreateReviewRequest { Rating = 5 }, clientId);
 await service.ReplyReviewAsync(normal.Id, "Thanks", creatorId);
@@ -635,8 +640,8 @@ Equal(150m, addonCommission.EscrowHeldAmount, "Final addon included in remaining
 var finalMilestone = addonCommission.Milestones.Single(x => x.Sequence == 3);
 await service.SubmitMilestoneWipAsync(addonOrder.Id, finalMilestone.Id, null, new MemoryStream(new byte[] { 1 }), "image/png", creatorId);
 await service.ApproveMilestoneAsync(addonOrder.Id, finalMilestone.Id, clientId);
-Equal(0m, addonCommission.EscrowHeldAmount, "all funded extras disbursed at completion of milestones");
-Equal(540m, addonCommission.DisbursedAmount, "creator receives all base and extra funds");
+Equal(150m, addonCommission.EscrowHeldAmount, "final milestone + add-on held until final delivery completion");
+Equal(390m, addonCommission.DisbursedAmount, "previous milestones disbursed before final delivery");
 
 db.Vouchers.Add(new Voucher {
     VoucherCode = "ADDON10", DiscountType = DiscountType.Percent, DiscountValue = 10,
@@ -661,7 +666,8 @@ foreach (var m in voucherDetail.Milestones.OrderBy(x => x.Sequence)) {
     await service.SubmitMilestoneWipAsync(withVoucher.Id, m.Id, null, new MemoryStream(new byte[] { 1 }), "image/png", creatorId);
     await service.ApproveMilestoneAsync(withVoucher.Id, m.Id, clientId);
 }
-Equal(0m, (await service.GetCommissionByIdAsync(withVoucher.Id, clientId))!.EscrowHeldAmount, "voucher plus extras releases all escrow safely");
+var finalVoucherHeld = voucherDetail.Milestones.OrderBy(x => x.Sequence).Last().Price;
+Equal(finalVoucherHeld, (await service.GetCommissionByIdAsync(withVoucher.Id, clientId))!.EscrowHeldAmount, "final milestone with voucher held until final delivery");
 
 Equal("Sketch,Lineart", AddonRules.Normalize("Lineart, Sketch,Sketch"), "multi-stage canonical storage");
 Equal(true, AddonRules.Allows("Sketch,Lineart", "Lineart"), "multi-stage permits selected stage");
@@ -718,7 +724,8 @@ await service.SubmitMilestoneWipAsync(limited.Id, limited.Milestones[1], null, n
 await Rejected(() => service.RequestMilestoneRevisionAsync(limited.Id, limited.Milestones[1], new RequestRevisionRequest { FeedbackComment = "One more change please" }, clientId), "one revision limit blocks second revision");
 Equal(1, (await db.Milestones.SingleAsync(m => m.Id == limited.Milestones[1])).RevisionCount, "exhausted revision limit preserves counter");
 await service.ApproveMilestoneAsync(limited.Id, limited.Milestones[1], clientId);
-Equal(0m, (await db.Commissions.SingleAsync(c => c.Id == limited.Id)).EscrowHeldAmount, "revision workflow still releases full escrow");
+var limitedFinalPrice = (await db.Milestones.SingleAsync(m => m.Id == limited.Milestones[1])).Price;
+Equal(limitedFinalPrice, (await db.Commissions.SingleAsync(c => c.Id == limited.Id)).EscrowHeldAmount, "revision workflow holds final milestone until delivery completion");
 profile.RateCardJson = oldRates;
 await db.SaveChangesAsync();
 var legacyRates = JsonSerializer.Deserialize<List<RateCardPackageDto>>("[{\"Id\":\"" + packageId + "\",\"Name\":\"Legacy\",\"Price\":100,\"Milestones\":[{\"Sequence\":1,\"Title\":\"Sketch\",\"Price\":100}]}]")!;

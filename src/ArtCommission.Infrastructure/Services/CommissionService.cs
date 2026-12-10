@@ -633,7 +633,8 @@ public class CommissionService : ICommissionService
         if (fileStream == null || contentType == null) throw new ArgumentException("WIP file is required.");
         var milestone = await _dbContext.Milestones.FirstOrDefaultAsync(m => m.Id == milestoneId && m.CommissionId == commissionId, cancellationToken);
         if (milestone == null) throw new KeyNotFoundException("Không tìm thấy cột mốc milestone.");
-        if (milestone.Sequence != commission.CurrentStage || milestone.Status is not (MilestoneStatus.Pending or MilestoneStatus.RevisionRequested))
+        if (milestone.Sequence != commission.CurrentStage
+            || milestone.Status is not (MilestoneStatus.Pending or MilestoneStatus.RevisionRequested or MilestoneStatus.Submitted))
             throw new InvalidOperationException("Milestone cannot be submitted in this state.");
         if (commission.EscrowHeldAmount < milestone.Price)
             throw new InvalidOperationException("Current milestone escrow has not been deposited.");
@@ -732,40 +733,40 @@ public class CommissionService : ICommissionService
         var isFinalMilestone = commission.Milestones.Count > 0
             && commission.Milestones.All(m => m.Id == milestone.Id || m.Status == MilestoneStatus.Approved);
 
-        var clientWallet = await _walletService.GetOrCreateWalletAsync(clientId, cancellationToken);
-        var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
-        var creatorWallet = await _walletService.GetOrCreateWalletAsync(creatorUserId, cancellationToken);
-        await _walletService.ReleaseFundsAsync(clientWallet, WalletTransactionType.EscrowRelease, milestone.Price,
-            nameof(Milestone), milestone.Id, "Commission milestone release", cancellationToken);
-        await _walletService.CreditAsync(creatorWallet, WalletTransactionType.EscrowReceive, milestone.Price,
-            nameof(Milestone), milestone.Id, "Commission milestone earning", cancellationToken);
-
-        if (isFinalMilestone && milestone.Price > 0m)
-        {
-            await _walletService.HoldFundsAsync(
-                creatorWallet,
-                WalletTransactionType.EscrowHold,
-                milestone.Price,
-                nameof(Commission),
-                commission.Id,
-                $"Tạm giữ tiền mốc cuối chờ nghiệm thu file gốc (đơn {commission.Id})",
-                cancellationToken);
-        }
-
         var now = DateTimeOffset.UtcNow;
         milestone.Status = MilestoneStatus.Approved;
         milestone.ApprovedAt = now;
         milestone.UpdatedAt = now;
 
-        commission.DisbursedAmount += milestone.Price;
-        commission.EscrowHeldAmount = Math.Max(0m, commission.EscrowHeldAmount - milestone.Price);
         commission.CurrentStage += 1;
-        commission.EscrowStatus = commission.EscrowHeldAmount == 0m && commission.DisbursedAmount >= commission.FinalPrice
-            ? EscrowStatus.Released
-            : commission.EscrowHeldAmount > 0m
+        commission.UpdatedAt = now;
+
+        if (!isFinalMilestone)
+        {
+            var clientWallet = await _walletService.GetOrCreateWalletAsync(clientId, cancellationToken);
+            var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+            var creatorWallet = await _walletService.GetOrCreateWalletAsync(creatorUserId, cancellationToken);
+            await _walletService.ReleaseFundsAsync(clientWallet, WalletTransactionType.EscrowRelease, milestone.Price,
+                nameof(Milestone), milestone.Id, "Commission milestone release", cancellationToken);
+            await _walletService.CreditAsync(creatorWallet, WalletTransactionType.EscrowReceive, milestone.Price,
+                nameof(Milestone), milestone.Id, "Commission milestone earning", cancellationToken);
+
+            commission.DisbursedAmount += milestone.Price;
+            commission.EscrowHeldAmount = Math.Max(0m, commission.EscrowHeldAmount - milestone.Price);
+            commission.EscrowStatus = commission.EscrowHeldAmount > 0m
                 ? EscrowStatus.PartialReleased
                 : EscrowStatus.Pending;
-        commission.UpdatedAt = now;
+        }
+        else
+        {
+            // Mốc cuối cùng: giữ nguyên tiền mốc cuối trong LockedBalance của Client
+            // cho đến khi Creator giao file gốc và Client xác nhận Hoàn tất (hoặc tự động sau 72h).
+            commission.EscrowStatus = commission.DisbursedAmount > 0m
+                ? EscrowStatus.PartialReleased
+                : commission.EscrowHeldAmount > 0m
+                    ? EscrowStatus.Deposited
+                    : EscrowStatus.Released;
+        }
     }
 
     public async Task<MilestoneDto> RequestMilestoneRevisionAsync(Guid commissionId, Guid milestoneId, RequestRevisionRequest request, Guid clientId, CancellationToken cancellationToken = default)
@@ -783,9 +784,31 @@ public class CommissionService : ICommissionService
         if (milestone.RevisionCount >= milestone.MaxRevisions)
             throw new InvalidOperationException("Đã vượt quá số lần sửa tối đa cho cột mốc này.");
 
+        string? redlineUrl = null;
+        if (!string.IsNullOrWhiteSpace(request.RevisionFeedbackImageUrl))
+        {
+            var rawImg = request.RevisionFeedbackImageUrl.Trim();
+            if (rawImg.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
+                var commaIdx = rawImg.IndexOf(',');
+                if (commaIdx > 0)
+                {
+                    var base64Part = rawImg[(commaIdx + 1)..];
+                    var bytes = Convert.FromBase64String(base64Part);
+                    await using var ms = new MemoryStream(bytes);
+                    var redlineKey = $"commissions/{commissionId}/milestone-{milestone.Sequence}-redline-{Guid.NewGuid():N}.png";
+                    redlineUrl = await _storageService.UploadPublicAsync(ms, redlineKey, "image/png", cancellationToken);
+                }
+            }
+            else if (Uri.TryCreate(rawImg, UriKind.Absolute, out _))
+            {
+                redlineUrl = rawImg;
+            }
+        }
+
         milestone.Status = MilestoneStatus.RevisionRequested;
         milestone.RevisionCount += 1;
-        milestone.RevisionFeedback = request.FeedbackComment;
+        milestone.RevisionFeedback = EncodeRevisionFeedback(request.FeedbackComment, redlineUrl, request.RevisionAnnotationsJson);
         milestone.UpdatedAt = DateTimeOffset.UtcNow;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -1070,7 +1093,7 @@ public class CommissionService : ICommissionService
     {
         var commission = await OwnedCommissionAsync(id, clientId, creator: false, cancellationToken);
         await _dbContext.Entry(commission).Collection(c => c.Milestones).LoadAsync(cancellationToken);
-        if (commission.Status != CommissionStatus.Delivered || commission.EscrowHeldAmount != 0
+        if (commission.Status != CommissionStatus.Delivered || commission.EscrowHeldAmount < 0
             || commission.Milestones.Any(m => m.Status != MilestoneStatus.Approved))
             throw new InvalidOperationException("Commission is not ready for completion.");
 
@@ -1100,7 +1123,36 @@ public class CommissionService : ICommissionService
 
     private async Task CompleteCommissionCoreAsync(Commission commission, Guid clientId, CancellationToken cancellationToken)
     {
-        await ReleaseCreatorFinalHoldAsync(commission, cancellationToken);
+        if (commission.EscrowHeldAmount > 0m)
+        {
+            var remainingAmount = commission.EscrowHeldAmount;
+            var clientWallet = await _walletService.GetOrCreateWalletAsync(clientId, cancellationToken);
+            var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+            var creatorWallet = await _walletService.GetOrCreateWalletAsync(creatorUserId, cancellationToken);
+            var lastMilestone = commission.Milestones.OrderByDescending(m => m.Sequence).FirstOrDefault();
+            var refType = lastMilestone is not null ? nameof(Milestone) : nameof(Commission);
+            var refId = lastMilestone?.Id ?? commission.Id;
+
+            await _walletService.ReleaseFundsAsync(
+                clientWallet,
+                WalletTransactionType.EscrowRelease,
+                remainingAmount,
+                refType,
+                refId,
+                "Commission final delivery release",
+                cancellationToken);
+            await _walletService.CreditAsync(
+                creatorWallet,
+                WalletTransactionType.EscrowReceive,
+                remainingAmount,
+                refType,
+                refId,
+                "Commission final delivery earning",
+                cancellationToken);
+
+            commission.DisbursedAmount += remainingAmount;
+            commission.EscrowHeldAmount = 0m;
+        }
 
         commission.Status = CommissionStatus.Completed;
         // Gửi email chứng nhận bản quyền số & nghiệm thu cho khách hàng
@@ -1126,42 +1178,6 @@ public class CommissionService : ICommissionService
 
         commission.EscrowStatus = EscrowStatus.Released;
         commission.UpdatedAt = DateTimeOffset.UtcNow;
-    }
-
-    private async Task ReleaseCreatorFinalHoldAsync(Commission commission, CancellationToken cancellationToken)
-    {
-        var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
-        var creatorWallet = await _walletService.FindWalletAsync(creatorUserId, cancellationToken);
-        if (creatorWallet is null || creatorWallet.LockedBalance <= 0m)
-        {
-            return;
-        }
-
-        var txRows = await _dbContext.WalletTransactions
-            .AsNoTracking()
-            .Where(t => t.WalletId == creatorWallet.Id
-                && !t.IsDeleted
-                && t.RefType == nameof(Commission)
-                && t.RefId == commission.Id)
-            .Select(t => new { t.Type, t.Amount })
-            .ToListAsync(cancellationToken);
-
-        var held = txRows.Where(t => t.Type == WalletTransactionType.EscrowHold).Sum(t => t.Amount)
-                 - txRows.Where(t => t.Type == WalletTransactionType.RefundFromHold).Sum(t => t.Amount)
-                 - txRows.Where(t => t.Type == WalletTransactionType.EscrowRelease).Sum(t => t.Amount);
-
-        var releaseAmount = Math.Min(held, creatorWallet.LockedBalance);
-        if (releaseAmount > 0m)
-        {
-            await _walletService.RefundHeldFundsAsync(
-                creatorWallet,
-                WalletTransactionType.RefundFromHold,
-                releaseAmount,
-                nameof(Commission),
-                commission.Id,
-                $"Mở khóa tiền mốc cuối sau khi nghiệm thu file hoàn chỉnh ({commission.Title})",
-                cancellationToken);
-        }
     }
 
     public Task<FinalDownloadDto> GetFinalDownloadUrlAsync(Guid id, Guid userId, CancellationToken cancellationToken = default) =>
@@ -1488,7 +1504,6 @@ public class CommissionService : ICommissionService
             .Where(c => !c.IsDeleted
                 && c.Status == CommissionStatus.Delivered
                 && c.UpdatedAt <= cutoff
-                && c.EscrowHeldAmount == 0m
                 && c.CancellationRequestStatus != "Pending"
                 && !c.Disputes.Any(d => !d.IsDeleted && d.Status != "Resolved" && d.Status != "Rejected"))
             .Select(c => c.Id)
@@ -1511,7 +1526,6 @@ public class CommissionService : ICommissionService
             if (commission is null
                 || commission.Status != CommissionStatus.Delivered
                 || commission.UpdatedAt > DateTimeOffset.UtcNow.AddHours(-72)
-                || commission.EscrowHeldAmount != 0m
                 || commission.CancellationRequestStatus == "Pending"
                 || commission.Milestones.Any(m => !m.IsDeleted && m.Status != MilestoneStatus.Approved)
                 || commission.Disputes.Any(d => !d.IsDeleted && d.Status != "Resolved" && d.Status != "Rejected"))
@@ -2248,8 +2262,42 @@ public class CommissionService : ICommissionService
         };
     }
 
+    private const string RevisionMetaPrefix = "\n<!--DIL_REV_META:";
+    private const string RevisionMetaSuffix = "-->";
+
+    private sealed record RevisionMetaPayload(string? ImageUrl, string? AnnotationsJson);
+
+    private static string EncodeRevisionFeedback(string comment, string? imageUrl, string? annotationsJson)
+    {
+        if (string.IsNullOrWhiteSpace(imageUrl) && string.IsNullOrWhiteSpace(annotationsJson))
+            return comment;
+        var json = System.Text.Json.JsonSerializer.Serialize(new RevisionMetaPayload(imageUrl, annotationsJson));
+        return $"{comment}{RevisionMetaPrefix}{json}{RevisionMetaSuffix}";
+    }
+
+    private static (string? Comment, string? ImageUrl, string? AnnotationsJson) DecodeRevisionFeedback(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+            return (raw, null, null);
+        var idx = raw.IndexOf(RevisionMetaPrefix, StringComparison.Ordinal);
+        if (idx < 0 || !raw.EndsWith(RevisionMetaSuffix, StringComparison.Ordinal))
+            return (raw, null, null);
+        var comment = raw[..idx];
+        var json = raw[(idx + RevisionMetaPrefix.Length)..^RevisionMetaSuffix.Length];
+        try
+        {
+            var meta = System.Text.Json.JsonSerializer.Deserialize<RevisionMetaPayload>(json);
+            return (comment, meta?.ImageUrl, meta?.AnnotationsJson);
+        }
+        catch
+        {
+            return (raw, null, null);
+        }
+    }
+
     private static MilestoneDto MapToMilestoneDto(Milestone m)
     {
+        var (comment, revImgUrl, revAnnotations) = DecodeRevisionFeedback(m.RevisionFeedback);
         return new MilestoneDto
         {
             Id = m.Id,
@@ -2264,7 +2312,9 @@ public class CommissionService : ICommissionService
             RevisionCount = m.RevisionCount,
             MaxRevisions = m.MaxRevisions,
             CreatorNote = m.CreatorNote,
-            RevisionFeedback = m.RevisionFeedback,
+            RevisionFeedback = comment,
+            RevisionFeedbackImageUrl = revImgUrl,
+            RevisionAnnotationsJson = revAnnotations,
             SubmittedAt = m.SubmittedAt,
             ApprovedAt = m.ApprovedAt
         };

@@ -36,7 +36,14 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
 
         var commission = dispute.Commission;
 
-        var userIds = new[] { commission.ClientId, commission.CreatorId, dispute.RaisedById }
+        var creatorUserIdFromProfile = await _db.CreatorProfiles
+            .AsNoTracking()
+            .Where(p => p.Id == commission.CreatorId && !p.IsDeleted)
+            .Select(p => p.UserId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var resolvedCreatorUserId = creatorUserIdFromProfile != Guid.Empty ? creatorUserIdFromProfile : commission.CreatorId;
+
+        var userIds = new[] { commission.ClientId, resolvedCreatorUserId, dispute.RaisedById }
             .Distinct()
             .ToList();
 
@@ -46,11 +53,11 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             .ToDictionaryAsync(u => u.Id, u => u, cancellationToken);
 
         users.TryGetValue(commission.ClientId, out var client);
-        users.TryGetValue(commission.CreatorId, out var creator);
+        users.TryGetValue(resolvedCreatorUserId, out var creator);
         users.TryGetValue(dispute.RaisedById, out var raisedBy);
 
         var raisedByRole = dispute.RaisedById == commission.ClientId ? "Client"
-            : dispute.RaisedById == commission.CreatorId ? "Creator"
+            : dispute.RaisedById == resolvedCreatorUserId ? "Creator"
             : "Other";
 
         var evidenceList = new List<string>();
@@ -129,6 +136,46 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             };
         }).ToList();
 
+        var effectiveEscrowHeld = commission.EscrowHeldAmount;
+        var effectiveDisbursed = commission.DisbursedAmount;
+        if (effectiveEscrowHeld == 0m)
+        {
+            var creatorUserId = await _db.CreatorProfiles
+                .AsNoTracking()
+                .Where(p => p.Id == commission.CreatorId && !p.IsDeleted)
+                .Select(p => p.UserId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (creatorUserId != Guid.Empty)
+            {
+                var creatorWallet = await _db.Wallets
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(w => w.UserId == creatorUserId && !w.IsDeleted, cancellationToken);
+
+                if (creatorWallet is not null && creatorWallet.LockedBalance > 0m)
+                {
+                    var holdRows = await _db.WalletTransactions
+                        .AsNoTracking()
+                        .Where(t => t.WalletId == creatorWallet.Id
+                            && !t.IsDeleted
+                            && t.RefType == "CommissionFinalHold"
+                            && t.RefId == commission.Id)
+                        .Select(t => new { t.Type, t.Amount })
+                        .ToListAsync(cancellationToken);
+
+                    var creatorHeld = holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.EscrowHold).Sum(t => t.Amount)
+                                    - holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.RefundFromHold).Sum(t => t.Amount)
+                                    - holdRows.Where(t => t.Type == Domain.Enums.WalletTransactionType.EscrowRelease).Sum(t => t.Amount);
+                    var effectiveCreatorHold = Math.Min(creatorWallet.LockedBalance, Math.Max(0m, creatorHeld));
+                    if (effectiveCreatorHold > 0m)
+                    {
+                        effectiveEscrowHeld = effectiveCreatorHold;
+                        effectiveDisbursed = Math.Max(0m, commission.DisbursedAmount - effectiveCreatorHold);
+                    }
+                }
+            }
+        }
+
         return new DisputeArbitrationDetailDto
         {
             DisputeId = dispute.Id,
@@ -140,8 +187,8 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             TotalPrice = commission.TotalPrice,
             DiscountAmount = commission.DiscountAmount,
             FinalPrice = commission.FinalPrice,
-            EscrowHeldAmount = commission.EscrowHeldAmount,
-            DisbursedAmount = commission.DisbursedAmount,
+            EscrowHeldAmount = effectiveEscrowHeld,
+            DisbursedAmount = effectiveDisbursed,
             CurrentStage = commission.CurrentStage,
             DeadlineAt = commission.DeadlineAt,
 
