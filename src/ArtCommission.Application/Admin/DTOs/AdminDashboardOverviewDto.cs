@@ -67,6 +67,10 @@ public sealed record AdminUserMetricsDto
 
     public int NewUsersLast30Days { get; set; }
 
+    /// <summary>Người dùng mới đăng ký trong đúng khoảng `Days` của query (7N/30N/90N/12T) —
+    /// dùng cho thẻ KPI "Người dùng hệ thống" để số liệu thực sự đổi theo bộ lọc thời gian.</summary>
+    public int NewUsersInWindow { get; set; }
+
     public int TotalClients { get; set; }
 
     public int TotalCreators { get; set; }
@@ -109,6 +113,14 @@ public sealed record AdminDailyRevenueDto
     public decimal PlatformRevenue { get; set; }
 
     public decimal EscrowDeposited { get; set; }
+
+    /// <summary>Số đơn đặt vẽ hoàn tất trong ngày này — dùng để vẽ sparkline thật cho thẻ KPI
+    /// "Đơn đặt vẽ hoàn tất" thay vì đường trang trí cố định.</summary>
+    public int CompletedCount { get; set; }
+
+    /// <summary>Số người dùng mới đăng ký trong ngày này — dùng để vẽ sparkline thật cho thẻ KPI
+    /// "Người dùng mới".</summary>
+    public int NewUsersCount { get; set; }
 }
 
 public sealed record AdminRecentTransactionDto
