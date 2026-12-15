@@ -30,25 +30,46 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
         var thirtyDaysAgo = now.AddDays(-30);
         var trendStartDate = todayStart.AddDays(-days);
 
-        // 1. CHỈ SỐ TÀI CHÍNH (Financial KPIs)
-        var totalGmv = await _db.Commissions
-            .Where(c => !c.IsDeleted && c.Status == CommissionStatus.Completed)
-            .SumAsync(c => (decimal?)c.FinalPrice, cancellationToken) ?? 0m;
+        // Tải trước 2 danh sách này (vốn dùng cho biểu đồ dòng tiền theo ngày ở mục 5) để dùng
+        // luôn cho các KPI tài chính bên dưới — tránh truy vấn lặp và đảm bảo "Tổng GMV"/"Doanh thu
+        // phí nền tảng" thực sự phản ánh đúng khoảng `days` đã chọn (7N/30N/90N/12T) thay vì
+        // tính all-time như trước (badge thời gian trên thẻ KPI trước đây không có tác dụng gì).
+        var recentCommissions = await _db.Commissions
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted && c.CreatedAt >= trendStartDate && c.Status == CommissionStatus.Completed)
+            .Select(c => new { c.CreatedAt, c.FinalPrice, c.EscrowHeldAmount })
+            .ToListAsync(cancellationToken);
 
+        var recentPlatformFees = await _db.WalletTransactions
+            .AsNoTracking()
+            .Where(t => !t.IsDeleted && t.Type == WalletTransactionType.PlatformFee && t.CreatedAt >= trendStartDate)
+            .Select(t => new { t.CreatedAt, t.Amount })
+            .ToListAsync(cancellationToken);
+
+        var recentNewUsers = await _db.Users
+            .AsNoTracking()
+            .Where(u => !u.IsDeleted && u.CreatedAt >= trendStartDate)
+            .Select(u => u.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+        // 1. CHỈ SỐ TÀI CHÍNH (Financial KPIs)
+        var totalGmv = recentCommissions.Sum(c => c.FinalPrice);
+
+        // Snapshot trạng thái hiện tại (tiền đang bị khoá NGAY LÚC NÀY), không lọc theo days —
+        // một đơn đang InProgress từ trước khoảng `days` vẫn đang giữ escrow thật ở hiện tại.
         var activeEscrowLocked = await _db.Commissions
             .Where(c => !c.IsDeleted && (c.Status == CommissionStatus.InProgress || c.Status == CommissionStatus.Disputed))
             .SumAsync(c => (decimal?)c.EscrowHeldAmount, cancellationToken) ?? 0m;
 
-        var netPlatformRevenue = await _db.WalletTransactions
-            .Where(t => !t.IsDeleted && t.Type == WalletTransactionType.PlatformFee)
-            .SumAsync(t => (decimal?)t.Amount, cancellationToken) ?? 0m;
+        var netPlatformRevenue = recentPlatformFees.Sum(t => t.Amount);
 
+        // Số dư ví hiện tại — cũng là snapshot, không lọc theo days.
         var totalPlatformBalance = await _db.Wallets
             .Where(w => !w.IsDeleted)
             .SumAsync(w => (decimal?)(w.Balance + w.LockedBalance), cancellationToken) ?? 0m;
 
         var totalPayoutsProcessed = await _db.PayoutRequests
-            .Where(p => !p.IsDeleted && p.Status == PayoutStatus.Processed)
+            .Where(p => !p.IsDeleted && p.Status == PayoutStatus.Processed && p.CreatedAt >= trendStartDate)
             .SumAsync(p => (decimal?)p.Amount, cancellationToken) ?? 0m;
 
         var financialKpis = new AdminFinancialKpiDto
@@ -72,6 +93,8 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
 
         var newUsersLast30Days = await _db.Users
             .CountAsync(u => !u.IsDeleted && u.CreatedAt >= thirtyDaysAgo, cancellationToken);
+
+        var newUsersInWindow = recentNewUsers.Count;
 
         var clientRoleId = await _db.Set<IdentityRole<Guid>>()
             .Where(r => r.Name == UserRoleNames.Client)
@@ -106,12 +129,15 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
             NewUsersToday = newUsersToday,
             NewUsersLast7Days = newUsersLast7Days,
             NewUsersLast30Days = newUsersLast30Days,
+            NewUsersInWindow = newUsersInWindow,
             TotalClients = totalClients,
             TotalCreators = totalCreators,
             TotalModerators = totalModerators
         };
 
         // 3. CHỈ SỐ ĐƠN COMMISSION (Commission Metrics)
+        // Snapshot trạng thái hiện tại (đang chờ nhận/đang thực hiện/đã huỷ/tranh chấp) — không lọc
+        // theo days vì đây là số đơn ở TRẠNG THÁI đó ngay bây giờ, không phải phát sinh trong kỳ.
         var commissionStatusCounts = await _db.Commissions
             .Where(c => !c.IsDeleted)
             .GroupBy(c => c.Status)
@@ -120,7 +146,9 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
 
         var pendingAcceptanceCount = commissionStatusCounts.FirstOrDefault(x => x.Status == CommissionStatus.PendingAcceptance)?.Count ?? 0;
         var inProgressCount = commissionStatusCounts.FirstOrDefault(x => x.Status == CommissionStatus.InProgress)?.Count ?? 0;
-        var completedCount = commissionStatusCounts.FirstOrDefault(x => x.Status == CommissionStatus.Completed)?.Count ?? 0;
+        // Khác với các dòng trên: "hoàn tất" dùng cho thẻ KPI có badge khoảng thời gian (7N/30N/90N/12T),
+        // nên phải đếm đúng số đơn hoàn tất TRONG KHOẢNG ĐÓ — tái dùng `recentCommissions` đã lọc theo `trendStartDate`.
+        var completedCount = recentCommissions.Count;
         var cancelledCount = commissionStatusCounts.FirstOrDefault(x => x.Status == CommissionStatus.Cancelled)?.Count ?? 0;
         var disputedCount = commissionStatusCounts.FirstOrDefault(x => x.Status == CommissionStatus.Disputed)?.Count ?? 0;
         var totalCommissions = commissionStatusCounts.Sum(x => x.Count);
@@ -157,18 +185,7 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
         };
 
         // 5. BIỂU ĐỒ DÒNG TIỀN THEO NGÀY (Revenue Trend)
-        var recentCommissions = await _db.Commissions
-            .AsNoTracking()
-            .Where(c => !c.IsDeleted && c.CreatedAt >= trendStartDate && c.Status == CommissionStatus.Completed)
-            .Select(c => new { c.CreatedAt, c.FinalPrice, c.EscrowHeldAmount })
-            .ToListAsync(cancellationToken);
-
-        var recentPlatformFees = await _db.WalletTransactions
-            .AsNoTracking()
-            .Where(t => !t.IsDeleted && t.Type == WalletTransactionType.PlatformFee && t.CreatedAt >= trendStartDate)
-            .Select(t => new { t.CreatedAt, t.Amount })
-            .ToListAsync(cancellationToken);
-
+        // `recentCommissions`/`recentPlatformFees` đã được tải ở mục 1 (dùng chung cho KPI + biểu đồ).
         var trendList = new List<AdminDailyRevenueDto>();
         for (int i = 0; i <= days; i++)
         {
@@ -186,13 +203,16 @@ public class GetAdminDashboardOverviewQueryHandler : IRequestHandler<GetAdminDas
             var dayRevenue = recentPlatformFees
                 .Where(t => t.CreatedAt.Date == date)
                 .Sum(t => t.Amount);
+            var dayNewUsers = recentNewUsers.Count(d => d.Date == date);
 
             trendList.Add(new AdminDailyRevenueDto
             {
                 Date = date.ToString("yyyy-MM-dd"),
                 Gmv = dayGmv,
                 PlatformRevenue = dayRevenue,
-                EscrowDeposited = dayEscrow
+                EscrowDeposited = dayEscrow,
+                CompletedCount = dayComms.Count,
+                NewUsersCount = dayNewUsers
             });
         }
 
