@@ -13,6 +13,8 @@ public sealed record UserAdminListItemDto
 
     public string FullName { get; set; } = string.Empty;
 
+    public string? AvatarUrl { get; set; }
+
     public List<string> Roles { get; set; } = new();
 
     public bool IsVerified { get; set; }
