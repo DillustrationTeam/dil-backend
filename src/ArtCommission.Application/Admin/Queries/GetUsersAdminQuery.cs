@@ -174,6 +174,7 @@ public class GetUsersAdminQueryHandler
                 Email = u.Email ?? string.Empty,
                 UserName = u.UserName ?? string.Empty,
                 FullName = u.FullName,
+                AvatarUrl = u.AvatarUrl,
                 Roles = userRoles ?? new List<string>(),
                 IsVerified = u.IsVerified,
                 IsLockedOut = isLocked,
