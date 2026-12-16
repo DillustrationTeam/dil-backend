@@ -1608,6 +1608,9 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                     b.Property<string>("DisputeImageUrls")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTimeOffset?>("DisputeOpenedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("DisputeReason")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
@@ -1653,6 +1656,30 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)");
+
+                    b.Property<DateTimeOffset?>("SellerAppealAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SellerAppealImageUrls")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SellerAppealReason")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("SellerAppealResolvedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("SellerAppealResolvedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SellerAppealResolvedNote")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SellerAppealStatus")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SellerAppealVideoUrl")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTimeOffset?>("SellerReportedDeliveredAt")
                         .HasColumnType("datetimeoffset");

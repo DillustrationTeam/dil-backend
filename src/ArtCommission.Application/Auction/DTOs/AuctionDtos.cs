@@ -76,7 +76,7 @@ public sealed record AuctionListItemDto(
     int WatchCount,
     bool HasPhysicalCopy = false,
     string? PhysicalDescription = null,
-    /// <summary>Giá chốt cuối cùng â€” null khi phiên chưa settle.</summary>
+    /// <summary>Giá chốt cuối cùng — null khi phiên chưa settle.</summary>
     decimal? FinalPrice = null
 );
 
@@ -164,6 +164,8 @@ public sealed record AuctionDeliveryDto(
     string? DisputeResolution = null,
     DateTimeOffset? DisputeResolvedAt = null,
     string? DisputeResolvedNote = null,
+    /// <summary>Thời điểm người mua mở khiếu nại — hạn 24 giờ để người bán gửi bằng chứng kháng cáo.</summary>
+    DateTimeOffset? DisputeOpenedAt = null,
     /// <summary>Danh sách ảnh bằng chứng khiếu nại (tối đa 5). Luôn gồm cả ảnh cũ trong DisputeEvidenceUrl.</summary>
     IReadOnlyList<string>? DisputeImageUrls = null,
     /// <summary>Video bằng chứng khiếu nại (tối đa 1).</summary>
@@ -177,7 +179,18 @@ public sealed record AuctionDeliveryDto(
     /// </summary>
     DateTimeOffset? SellerReportedDeliveredAt = null,
     /// <summary>Ảnh bưu kiện đã đến nơi — bắt buộc khi người bán không khai link tra cứu hành trình.</summary>
-    string? ArrivalProofUrl = null
+    string? ArrivalProofUrl = null,
+    /// <summary>Lý do người bán kháng cáo quyết định phân xử (null nếu chưa kháng cáo).</summary>
+    string? SellerAppealReason = null,
+    /// <summary>Ảnh bằng chứng người bán gửi kèm kháng cáo (tối đa 5).</summary>
+    IReadOnlyList<string>? SellerAppealImageUrls = null,
+    /// <summary>Video bằng chứng kháng cáo (tối đa 1).</summary>
+    string? SellerAppealVideoUrl = null,
+    DateTimeOffset? SellerAppealAt = null,
+    /// <summary>Pending | Accepted | Rejected. Null = chưa kháng cáo.</summary>
+    string? SellerAppealStatus = null,
+    DateTimeOffset? SellerAppealResolvedAt = null,
+    string? SellerAppealResolvedNote = null
 );
 
 /// <summary>Dữ liệu tóm tắt cho màn hình Quản lý giao nhận tranh vật lý (User & Admin).</summary>

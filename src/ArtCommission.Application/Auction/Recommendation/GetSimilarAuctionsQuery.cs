@@ -38,7 +38,7 @@ public sealed class GetSimilarAuctionsQueryHandler(IApplicationDbContext db)
 
         if (source is null)
         {
-            return (false, [], ["KhÃ´ng tÃ¬m tháº¥y phiÃªn Ä‘áº¥u giÃ¡."]);
+            return (false, [], ["Không tìm thấy phiên đấu giá."]);
         }
 
         var tags = source.Tags;
@@ -89,10 +89,10 @@ public sealed class GetSimilarAuctionsQueryHandler(IApplicationDbContext db)
                     - (r.RiskLevel is AuctionRiskLevel.High or AuctionRiskLevel.Critical ? 3d : 0d);
 
                 var reason = sharedTags.Count > 0
-                    ? $"CÃ¹ng phong cÃ¡ch {sharedTags[0]}"
+                    ? $"Cùng phong cách {sharedTags[0]}"
                     : r.CreatorProfileId == source.CreatorProfileId
-                        ? "CÃ¹ng creator"
-                        : "CÃ¹ng danh má»¥c";
+                        ? "Cùng creator"
+                        : "Cùng danh mục";
 
                 return new
                 {

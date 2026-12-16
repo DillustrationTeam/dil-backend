@@ -121,12 +121,20 @@ public static class AuctionMapper
                 DisputeResolution: delivery.DisputeResolution,
                 DisputeResolvedAt: delivery.DisputeResolvedAt,
                 DisputeResolvedNote: delivery.DisputeResolvedNote,
+                DisputeOpenedAt: delivery.DisputeOpenedAt,
                 DisputeImageUrls: ParseDisputeImages(delivery),
                 DisputeVideoUrl: delivery.DisputeVideoUrl,
                 CanRateSeller: canRateSeller,
                 HasRatedSeller: hasRatedSeller,
                 SellerReportedDeliveredAt: delivery.SellerReportedDeliveredAt,
-                ArrivalProofUrl: delivery.ArrivalProofUrl);
+                ArrivalProofUrl: delivery.ArrivalProofUrl,
+                SellerAppealReason: delivery.SellerAppealReason,
+                SellerAppealImageUrls: ParseAppealImages(delivery.SellerAppealImageUrls),
+                SellerAppealVideoUrl: delivery.SellerAppealVideoUrl,
+                SellerAppealAt: delivery.SellerAppealAt,
+                SellerAppealStatus: delivery.SellerAppealStatus,
+                SellerAppealResolvedAt: delivery.SellerAppealResolvedAt,
+                SellerAppealResolvedNote: delivery.SellerAppealResolvedNote);
 
     /// <summary>
     /// Đọc danh sách ảnh bằng chứng khiếu nại từ cột JSON. Luôn gộp ảnh cũ
@@ -165,6 +173,24 @@ public static class AuctionMapper
         }
 
         return images;
+    }
+
+    /// <summary>Đọc danh sách ảnh bằng chứng kháng cáo của người bán từ cột JSON.</summary>
+    private static IReadOnlyList<string> ParseAppealImages(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson)) return [];
+
+        try
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<List<string>>(rawJson);
+            return parsed is null
+                ? []
+                : parsed.Where(u => !string.IsNullOrWhiteSpace(u)).Distinct().ToList();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
+        }
     }
 
     public static IReadOnlyList<AuctionReceiptDto> BuildReceipts(
