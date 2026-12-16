@@ -55,7 +55,8 @@ public class GetCreatorProfileByIdQueryHandler : IRequestHandler<GetCreatorProfi
             userMedia?.AvatarUrl,
             trustScore,
             TrustScoreTiers.GetTier(trustScore),
-            TrustScoreTiers.GetTierLabel(trustScore)
+            TrustScoreTiers.GetTierLabel(trustScore),
+            profile.CommissionSlots
         ), Array.Empty<string>());
     }
 }

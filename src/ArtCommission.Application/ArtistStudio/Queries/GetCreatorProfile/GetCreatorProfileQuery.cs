@@ -54,7 +54,8 @@ public class GetCreatorProfileQueryHandler : IRequestHandler<GetCreatorProfileQu
             null,
             userTrust,
             TrustScoreTiers.GetTier(userTrust),
-            TrustScoreTiers.GetTierLabel(userTrust)
+            TrustScoreTiers.GetTierLabel(userTrust),
+            profile.CommissionSlots
         ), Array.Empty<string>());
     }
 }

@@ -20,7 +20,8 @@ public record CreatorProfileDto(
     string? AvatarUrl = null,
     int TrustScore = 100,
     string TrustTier = "Good",
-    string TrustTierLabel = "Tốt"
+    string TrustTierLabel = "Tốt",
+    int CommissionSlots = 0
 );
 
 public record CreateCreatorProfileRequest(
