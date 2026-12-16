@@ -26,7 +26,7 @@ public sealed class RescanAuctionRiskCommandHandler(IRiskEngine riskEngine)
         if (outcome.Skipped)
         {
             return (false, 0m, AuctionRiskLevel.Low.ToString(), 0,
-                ["KhÃ´ng quÃ©t Ä‘Æ°á»£c phiÃªn nÃ y: phiÃªn khÃ´ng tá»“n táº¡i hoáº·c bá»™ phÃ¡t hiá»‡n Ä‘ang táº¯t."]);
+                ["Không quét được phiên này: phiên không tồn tại hoặc bộ phát hiện đang tắt."]);
         }
 
         return (true, outcome.Score, outcome.Level.ToString(), outcome.SignalCount, []);
@@ -69,7 +69,7 @@ public sealed class ReviewAuctionRiskCommandHandler(
         }
     }
 
-    /// <summary>Sau 30 phÃºt khÃ´ng quyáº¿t Ä‘á»‹nh, phiáº¿u tá»± nháº£ vá» Open Ä‘á»ƒ ngÆ°á»i khÃ¡c xá»­ lÃ½.</summary>
+    /// <summary>Sau 30 phút không quyết định, phiếu tự nhả về Open để người khác xử lý.</summary>
     public static readonly TimeSpan ClaimLifetime = TimeSpan.FromMinutes(30);
 
     public async Task<(bool, AuctionRiskAssessmentDto?, string[])> Handle(
@@ -78,20 +78,20 @@ public sealed class ReviewAuctionRiskCommandHandler(
     {
         if (request.ReviewerId == Guid.Empty)
         {
-            return (false, null, ["KhÃ´ng xÃ¡c Ä‘á»‹nh Ä‘Æ°á»£c ngÆ°á»i kiá»ƒm duyá»‡t."]);
+            return (false, null, ["Không xác định được người kiểm duyệt."]);
         }
 
-        // UnderReview = "tÃ´i Ä‘ang xem phiáº¿u nÃ y" (claim), Open = nháº£ phiáº¿u, Dismissed/Confirmed = quyáº¿t Ä‘á»‹nh.
+        // UnderReview = "tôi đang xem phiếu này" (claim), Open = nhả phiếu, Dismissed/Confirmed = quyết định.
         if (!Enum.TryParse<AuctionRiskAssessmentStatus>(request.Status, ignoreCase: true, out var target))
         {
-            return (false, null, ["Tráº¡ng thÃ¡i khÃ´ng há»£p lá»‡ (UnderReview, Open, Dismissed hoáº·c Confirmed)."]);
+            return (false, null, ["Trạng thái không hợp lệ (UnderReview, Open, Dismissed hoặc Confirmed)."]);
         }
 
         var note = request.Note?.Trim();
         if (target == AuctionRiskAssessmentStatus.Confirmed
             && (note is null || note.Length < MinNoteLength))
         {
-            return (false, null, [$"Khi xÃ¡c nháº­n gian láº­n pháº£i ghi chÃº Ã­t nháº¥t {MinNoteLength} kÃ½ tá»±."]);
+            return (false, null, [$"Khi xác nhận gian lận phải ghi chú ít nhất {MinNoteLength} ký tự."]);
         }
 
         var assessment = await db.AuctionRiskAssessments
@@ -104,7 +104,7 @@ public sealed class ReviewAuctionRiskCommandHandler(
 
         if (assessment is null)
         {
-            return (false, null, ["PhiÃªn nÃ y khÃ´ng cÃ³ phiáº¿u rá»§i ro nÃ o Ä‘ang má»Ÿ."]);
+            return (false, null, ["Phiên này không có phiếu rủi ro nào đang mở."]);
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -118,7 +118,7 @@ public sealed class ReviewAuctionRiskCommandHandler(
                 && assessment.ClaimedAt is { } claimedAt
                 && now - claimedAt < ClaimLifetime)
             {
-                return (false, null, ["Phiáº¿u nÃ y Ä‘ang Ä‘Æ°á»£c má»™t kiá»ƒm duyá»‡t viÃªn khÃ¡c xem."]);
+                return (false, null, ["Phiếu này đang được một kiểm duyệt viên khác xem."]);
             }
 
             assessment.Status = target;
@@ -137,7 +137,7 @@ public sealed class ReviewAuctionRiskCommandHandler(
         if (target == AuctionRiskAssessmentStatus.Confirmed
             && (note is null || note.Length < MinNoteLength))
         {
-            return (false, null, [$"Khi xÃ¡c nháº­n gian láº­n pháº£i ghi chÃº Ã­t nháº¥t {MinNoteLength} kÃ½ tá»±."]);
+            return (false, null, [$"Khi xác nhận gian lận phải ghi chú ít nhất {MinNoteLength} ký tự."]);
         }
 
         assessment.Status = target;

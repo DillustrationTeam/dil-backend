@@ -75,6 +75,15 @@ public sealed record DisputeDeliveryRequest(
 /// <summary>Thân request Admin phân xử khiếu nại giao nhận.</summary>
 public sealed record ResolveDeliveryDisputeRequest(string Decision, string? Note = null);
 
+/// <summary>Thân request người bán kháng cáo quyết định phân xử (kèm tối đa 5 ảnh + 1 video).</summary>
+public sealed record SubmitDeliveryAppealRequest(
+    string Reason,
+    IReadOnlyList<string>? ImageUrls = null,
+    string? VideoUrl = null);
+
+/// <summary>Thân request Admin xử lý kháng cáo của người bán (accept | reject).</summary>
+public sealed record ResolveDeliveryAppealRequest(string Decision, string Note);
+
 /// <summary>Người mua đánh giá người bán sau khi giao dịch đấu giá đã khép lại (1–5 sao).</summary>
 public sealed record RateAuctionSellerRequest(int Rating, string? Comment = null);
 
@@ -903,6 +912,69 @@ public class AuctionsController : ApiControllerBase
     }
 
     /// <summary>
+    /// Người bán kháng cáo quyết định phân xử khiếu nại giao nhận của phiên mình bán.
+    /// Bằng chứng (tối đa 5 ảnh + 1 video) tải qua endpoint `delivery/dispute-media` để lấy URL.
+    /// </summary>
+    [HttpPost("{auctionId:guid}/delivery/appeal")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> SubmitDeliveryAppeal(
+        Guid auctionId,
+        [FromBody] SubmitDeliveryAppealRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentUserId == Guid.Empty) return UnauthorizedEnvelope();
+
+        var (success, data, errors) = await Mediator.Send(
+            new SubmitSellerAppealCommand(
+                CurrentUserId,
+                auctionId,
+                request.Reason,
+                request.ImageUrls,
+                request.VideoUrl),
+            cancellationToken);
+
+        return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
+    }
+
+    /// <summary>Admin chấp nhận (accept) hoặc bác (reject) kháng cáo của người bán.</summary>
+    [HttpPost("{auctionId:guid}/delivery/appeal/resolve")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> ResolveDeliveryAppeal(
+        Guid auctionId,
+        [FromBody] ResolveDeliveryAppealRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentUserId == Guid.Empty) return UnauthorizedEnvelope();
+        if (!User.IsInRole("Administrator") && !User.IsInRole("Admin"))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                data = (object?)null,
+                meta = (object?)null,
+                error = new
+                {
+                    type = "https://httpstatuses.com/403",
+                    title = "Forbidden",
+                    status = 403,
+                    detail = "Chỉ Ban quản trị mới được xử lý kháng cáo của người bán.",
+                    traceId = HttpContext.TraceIdentifier
+                }
+            });
+        }
+
+        var (success, data, errors) = await Mediator.Send(
+            new ResolveSellerAppealCommand(CurrentUserId, auctionId, request.Decision, request.Note),
+            cancellationToken);
+
+        return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
+    }
+
+    /// <summary>
     /// Người thắng tải NHIỀU bằng chứng khiếu nại trong một lần: tối đa 5 ảnh + 1 video.
     /// Trả danh sách URL để gửi kèm khi tạo khiếu nại (`evidenceImageUrls`, `evidenceVideoUrl`).
     /// </summary>
@@ -930,7 +1002,8 @@ public class AuctionsController : ApiControllerBase
         }
 
         var isAdmin = User.IsInRole("Administrator") || User.IsInRole("Admin");
-        if (!isAdmin && auction.Data.WinnerId != CurrentUserId)
+        var isSellerOfAuction = auction.Data.Seller?.UserId == CurrentUserId;
+        if (!isAdmin && auction.Data.WinnerId != CurrentUserId && !isSellerOfAuction)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new
             {
@@ -941,7 +1014,7 @@ public class AuctionsController : ApiControllerBase
                     type = "https://httpstatuses.com/403",
                     title = "Forbidden",
                     status = 403,
-                    detail = "Chỉ người thắng phiên (hoặc Ban quản trị) mới được tải bằng chứng khiếu nại.",
+                    detail = "Chỉ người thắng / người bán của phiên (hoặc Ban quản trị) mới được tải bằng chứng khiếu nại, kháng cáo.",
                     traceId = HttpContext.TraceIdentifier
                 }
             });
@@ -1109,7 +1182,8 @@ public class AuctionsController : ApiControllerBase
         }
 
         var isAdmin = User.IsInRole("Administrator") || User.IsInRole("Admin");
-        if (!isAdmin && auction.Data.WinnerId != CurrentUserId)
+        var isSellerOfAuction = auction.Data.Seller?.UserId == CurrentUserId;
+        if (!isAdmin && auction.Data.WinnerId != CurrentUserId && !isSellerOfAuction)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new
             {
@@ -1120,7 +1194,7 @@ public class AuctionsController : ApiControllerBase
                     type = "https://httpstatuses.com/403",
                     title = "Forbidden",
                     status = 403,
-                    detail = "Chỉ người thắng phiên (hoặc Ban quản trị) mới được tải bằng chứng khiếu nại.",
+                    detail = "Chỉ người thắng / người bán của phiên (hoặc Ban quản trị) mới được tải bằng chứng khiếu nại, kháng cáo.",
                     traceId = HttpContext.TraceIdentifier
                 }
             });

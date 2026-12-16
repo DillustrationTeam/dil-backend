@@ -169,6 +169,11 @@ builder.Services.Configure<AuctionEndingSoonSettings>(
     builder.Configuration.GetSection("AuctionEndingSoon"));
 builder.Services.AddHostedService<AuctionEndingSoonWorker>();
 
+// 3d-6. Job nhắc NGƯỜI BÁN gửi bằng chứng kháng cáo mỗi giờ trong 24h kể từ khi người mua khiếu nại
+builder.Services.Configure<SellerAppealReminderSettings>(
+    builder.Configuration.GetSection("SellerAppealReminder"));
+builder.Services.AddHostedService<SellerAppealReminderWorker>();
+
 // 3c. Cổng thanh toán payOS
 // Secret lấy từ User Secrets (dev) hoặc biến môi trường PayOS__ClientId / PayOS__ApiKey / PayOS__ChecksumKey.
 builder.Services.Configure<PayOsOptions>(builder.Configuration.GetSection(PayOsOptions.SectionName));

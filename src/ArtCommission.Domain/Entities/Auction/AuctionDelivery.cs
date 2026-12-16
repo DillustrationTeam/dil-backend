@@ -62,6 +62,12 @@ public class AuctionDelivery : BaseEntity
     /// <summary>Thời điểm người bán cập nhật mã vận đơn và biên lai gửi.</summary>
     public DateTimeOffset? ShippedAt { get; set; }
 
+    /// <summary>
+    /// Thời điểm người mua mở khiếu nại. Mốc để tính hạn 24 giờ người bán được gửi bằng chứng
+    /// kháng cáo (và nhắc mỗi giờ). Null với đơn chưa từng bị khiếu nại.
+    /// </summary>
+    public DateTimeOffset? DisputeOpenedAt { get; set; }
+
     /// <summary>Thời điểm người mua nhận được hàng hoặc bưu cục báo phát thành công.</summary>
     public DateTimeOffset? DeliveredAt { get; set; }
 
@@ -102,6 +108,32 @@ public class AuctionDelivery : BaseEntity
 
     /// <summary>Ghi chú phân xử của Admin (lưu vào nhật ký đơn giao nhận).</summary>
     public string? DisputeResolvedNote { get; set; }
+
+    // ---- Kháng cáo của người bán sau khi Admin phân xử khiếu nại ----
+
+    /// <summary>Lý do người bán kháng cáo quyết định phân xử.</summary>
+    public string? SellerAppealReason { get; set; }
+
+    /// <summary>Ảnh bằng chứng kháng cáo, JSON array (tối đa 5 ảnh).</summary>
+    public string? SellerAppealImageUrls { get; set; }
+
+    /// <summary>Video bằng chứng kháng cáo (tối đa 1).</summary>
+    public string? SellerAppealVideoUrl { get; set; }
+
+    /// <summary>Thời điểm người bán gửi kháng cáo.</summary>
+    public DateTimeOffset? SellerAppealAt { get; set; }
+
+    /// <summary>Trạng thái kháng cáo: Pending | Accepted | Rejected. Null = chưa kháng cáo.</summary>
+    public string? SellerAppealStatus { get; set; }
+
+    /// <summary>Thời điểm Admin xử lý kháng cáo.</summary>
+    public DateTimeOffset? SellerAppealResolvedAt { get; set; }
+
+    /// <summary>Ghi chú của Admin khi xử lý kháng cáo.</summary>
+    public string? SellerAppealResolvedNote { get; set; }
+
+    /// <summary>Admin xử lý kháng cáo.</summary>
+    public Guid? SellerAppealResolvedBy { get; set; }
 
     // Navigation
     public Auction? Auction { get; set; }
