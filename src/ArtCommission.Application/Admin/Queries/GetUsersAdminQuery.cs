@@ -181,6 +181,9 @@ public class GetUsersAdminQueryHandler
                 LockoutEnd = u.LockoutEnd,
                 WalletBalance = wallet?.Balance ?? 0m,
                 WalletLockedBalance = wallet?.LockedBalance ?? 0m,
+                TrustScore = u.TrustScore,
+                TrustTier = TrustScoreTiers.GetTier(u.TrustScore),
+                TrustTierLabel = TrustScoreTiers.GetTierLabel(u.TrustScore),
                 CreatedAt = u.CreatedAt
             };
         }).ToList();

@@ -1,5 +1,6 @@
 using ArtCommission.Application.ArtistStudio.DTOs;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Domain.Entities.Identity;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,6 +29,11 @@ public class GetCreatorProfileQueryHandler : IRequestHandler<GetCreatorProfileQu
         }
 
         var rating = (await CreatorRatingStats.LoadAsync(_db, cancellationToken)).GetValueOrDefault(profile.Id);
+        var userTrust = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == profile.UserId)
+            .Select(u => u.TrustScore)
+            .FirstOrDefaultAsync(cancellationToken);
         return (true, new CreatorProfileDto(
             profile.Id,
             profile.UserId,
@@ -44,7 +50,11 @@ public class GetCreatorProfileQueryHandler : IRequestHandler<GetCreatorProfileQu
             rating.Count,
             profile.FollowerCount,
             profile.CreatedAt,
-            profile.AvailableSlots
+            profile.AvailableSlots,
+            null,
+            userTrust,
+            TrustScoreTiers.GetTier(userTrust),
+            TrustScoreTiers.GetTierLabel(userTrust)
         ), Array.Empty<string>());
     }
 }

@@ -1,5 +1,6 @@
 using ArtCommission.Application.Admin.DTOs;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Domain.Entities.Identity;
 using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -77,6 +78,25 @@ public class GetUserAdminDetailQueryHandler : IRequestHandler<GetUserAdminDetail
             })
             .ToListAsync(cancellationToken);
 
+        var trustScoreLogs = await _db.UserTrustScoreLogs
+            .AsNoTracking()
+            .Where(l => l.UserId == user.Id && !l.IsDeleted)
+            .OrderByDescending(l => l.CreatedAt)
+            .Take(30)
+            .Select(l => new UserTrustScoreLogDto
+            {
+                Id = l.Id,
+                Delta = l.Delta,
+                ScoreBefore = l.ScoreBefore,
+                ScoreAfter = l.ScoreAfter,
+                ReasonCode = l.ReasonCode,
+                Reason = l.Reason,
+                SourceType = l.SourceType,
+                AutoPenaltyAction = l.AutoPenaltyAction,
+                CreatedAt = l.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+
         return new UserAdminDetailDto
         {
             Id = user.Id,
@@ -91,7 +111,11 @@ public class GetUserAdminDetailQueryHandler : IRequestHandler<GetUserAdminDetail
             CreatedAt = user.CreatedAt,
             UpdatedAt = user.UpdatedAt,
             Wallet = walletDto,
-            SanctionsHistory = sanctions
+            TrustScore = user.TrustScore,
+            TrustTier = TrustScoreTiers.GetTier(user.TrustScore),
+            TrustTierLabel = TrustScoreTiers.GetTierLabel(user.TrustScore),
+            SanctionsHistory = sanctions,
+            TrustScoreLogs = trustScoreLogs
         };
     }
 }

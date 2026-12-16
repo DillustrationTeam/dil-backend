@@ -1,6 +1,7 @@
 using ArtCommission.Application.Admin.Commands;
 using ArtCommission.Application.Admin.DTOs;
 using ArtCommission.Application.Admin.Queries;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -134,5 +135,56 @@ public class AdminUsersController : ApiControllerBase
         }
 
         return OkEnvelope(new { message });
+    }
+
+    public sealed record AdjustTrustScoreRequest(int Delta, string Reason);
+
+    /// <summary>
+    /// Điều chỉnh thủ công điểm uy tín của người dùng (cộng/trừ điểm kèm lý do).
+    /// </summary>
+    [HttpPost("{id:guid}/trust-score")]
+    public async Task<IActionResult> AdjustTrustScore(
+        Guid id,
+        [FromBody] AdjustTrustScoreRequest request,
+        [FromServices] ITrustScoreService trustScoreService,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentUserId == Guid.Empty)
+        {
+            return UnauthorizedEnvelope();
+        }
+
+        if (id == CurrentUserId)
+        {
+            return BadRequestEnvelope(new[] { "Không thể tự điều chỉnh điểm uy tín của chính mình." });
+        }
+
+        if (request.Delta == 0 || request.Delta < -100 || request.Delta > 100)
+        {
+            return BadRequestEnvelope(new[] { "Mức điều chỉnh điểm phải nằm trong khoảng -100 đến 100 và khác 0." });
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            return BadRequestEnvelope(new[] { "Vui lòng nhập lý do điều chỉnh điểm uy tín." });
+        }
+
+        var result = await trustScoreService.AdjustScoreAsync(
+            userId: id,
+            delta: request.Delta,
+            reasonCode: "admin_adjust",
+            reason: request.Reason.Trim(),
+            sourceType: "AdminManual",
+            sourceId: null,
+            actorUserId: CurrentUserId,
+            triggerAutoEscalation: true,
+            ct: cancellationToken);
+
+        if (!result.Applied)
+        {
+            return NotFoundEnvelope("Không tìm thấy người dùng tương ứng.");
+        }
+
+        return OkEnvelope(result);
     }
 }

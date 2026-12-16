@@ -1,4 +1,5 @@
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Application.Concurrency;
 using ArtCommission.Application.Dispute.CommissionDispute.Validators;
 using ArtCommission.Application.Payment.Common;
@@ -29,17 +30,20 @@ public class ResolveDisputeArbitrationCommandHandler
     private readonly IWalletService _walletService;
     private readonly INotificationPublisher _notifications;
     private readonly ILogger<ResolveDisputeArbitrationCommandHandler> _logger;
+    private readonly ITrustScoreService? _trustScoreService;
 
     public ResolveDisputeArbitrationCommandHandler(
         IApplicationDbContext db,
         IWalletService walletService,
         INotificationPublisher notifications,
-        ILogger<ResolveDisputeArbitrationCommandHandler> logger)
+        ILogger<ResolveDisputeArbitrationCommandHandler> logger,
+        ITrustScoreService? trustScoreService = null)
     {
         _db = db;
         _walletService = walletService;
         _notifications = notifications;
         _logger = logger;
+        _trustScoreService = trustScoreService;
     }
 
     public async Task<(bool Success, string Message, string[] Errors)> Handle(
@@ -286,6 +290,68 @@ public class ResolveDisputeArbitrationCommandHandler
 
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+
+            if (_trustScoreService != null)
+            {
+                var resolvedCreatorUserId = await _db.CreatorProfiles
+                    .AsNoTracking()
+                    .Where(p => p.Id == commission.CreatorId)
+                    .Select(p => p.UserId)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (request.ClientRefundPercent >= 100m && resolvedCreatorUserId != Guid.Empty)
+                {
+                    await _trustScoreService.AdjustScoreAsync(
+                        resolvedCreatorUserId,
+                        -15,
+                        "dispute_lost",
+                        $"Thua tranh chấp đơn đặt vẽ “{commission.Title}” (Hoàn tiền 100% cho Client)",
+                        sourceType: "CommissionDispute",
+                        sourceId: dispute.Id,
+                        actorUserId: request.ModeratorId,
+                        triggerAutoEscalation: true,
+                        ct: cancellationToken);
+                }
+                else if (request.ClientRefundPercent <= 0m)
+                {
+                    await _trustScoreService.AdjustScoreAsync(
+                        commission.ClientId,
+                        -15,
+                        "dispute_lost",
+                        $"Thua tranh chấp đơn đặt vẽ “{commission.Title}” (Giải ngân 100% cho Creator)",
+                        sourceType: "CommissionDispute",
+                        sourceId: dispute.Id,
+                        actorUserId: request.ModeratorId,
+                        triggerAutoEscalation: true,
+                        ct: cancellationToken);
+                }
+                else
+                {
+                    if (resolvedCreatorUserId != Guid.Empty)
+                    {
+                        await _trustScoreService.AdjustScoreAsync(
+                            resolvedCreatorUserId,
+                            -5,
+                            "dispute_split",
+                            $"Tranh chấp đơn đặt vẽ “{commission.Title}” phân chia trách nhiệm",
+                            sourceType: "CommissionDispute",
+                            sourceId: dispute.Id,
+                            actorUserId: request.ModeratorId,
+                            triggerAutoEscalation: true,
+                            ct: cancellationToken);
+                    }
+                    await _trustScoreService.AdjustScoreAsync(
+                        commission.ClientId,
+                        -5,
+                        "dispute_split",
+                        $"Tranh chấp đơn đặt vẽ “{commission.Title}” phân chia trách nhiệm",
+                        sourceType: "CommissionDispute",
+                        sourceId: dispute.Id,
+                        actorUserId: request.ModeratorId,
+                        triggerAutoEscalation: true,
+                        ct: cancellationToken);
+                }
+            }
 
             string summary = request.ClientRefundPercent >= 100m
                 ? $"Phán quyết Client thắng 100%. Đã hoàn trả {clientRefundAmount:N0} VND vào ví của Client."
