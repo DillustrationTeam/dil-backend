@@ -274,3 +274,28 @@ public class ArtworkWatermarkReceiptConfiguration : IEntityTypeConfiguration<Art
             .OnDelete(DeleteBehavior.SetNull);
     }
 }
+
+public class ArtworkSecurityEventConfiguration : IEntityTypeConfiguration<ArtworkSecurityEvent>
+{
+    public void Configure(EntityTypeBuilder<ArtworkSecurityEvent> builder)
+    {
+        builder.ToTable("ArtworkSecurityEvents");
+        builder.HasKey(x => x.Id);
+
+        builder.Property(x => x.EventType).HasMaxLength(64).IsRequired();
+        builder.Property(x => x.Source).HasMaxLength(64).IsRequired();
+        builder.Property(x => x.IpAddress).HasMaxLength(64).IsRequired();
+
+        builder.HasIndex(x => x.TargetId);
+        builder.HasIndex(x => x.ArtworkId);
+        builder.HasIndex(x => x.UserId);
+        builder.HasIndex(x => x.EventType);
+        builder.HasIndex(x => x.CreatedAt);
+
+        builder.HasOne(x => x.Artwork)
+            .WithMany()
+            .HasForeignKey(x => x.ArtworkId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}

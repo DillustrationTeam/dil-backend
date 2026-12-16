@@ -60,6 +60,7 @@ public interface IApplicationDbContext
     DbSet<CreatorWorkItem> CreatorWorkItems { get; }
     DbSet<CreatorAsset> CreatorAssets { get; }
     DbSet<ArtworkWatermarkReceipt> ArtworkWatermarkReceipts { get; }
+    DbSet<ArtworkSecurityEvent> ArtworkSecurityEvents { get; }
 
     // Module Payment & Wallet
     DbSet<Wallet> Wallets { get; }

@@ -40,6 +40,22 @@ public class ArtworkForensicController : ApiControllerBase
         ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"
     };
 
+    private static readonly HashSet<string> AllowedSecurityEventTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "print_screen",
+        "snipping_shortcut",
+        "context_menu",
+        "save_or_inspect",
+        "window_blur",
+        "drag_attempt"
+    };
+
+    public sealed record LogSecurityEventRequest(
+        string EventType,
+        string? ReceiptToken = null,
+        string? Source = null,
+        string? Details = null);
+
     public ArtworkForensicController(
         IArtworkWatermarkService watermarkService,
         IApplicationDbContext db,
@@ -586,6 +602,141 @@ public class ArtworkForensicController : ApiControllerBase
             TotalMatches = distinctMatches.Count,
             Matches = distinctMatches
         });
+    }
+
+    /// <summary>
+    /// Ghi nhận nhật ký sự kiện bảo mật tách riêng (nghi vấn chụp màn hình, chuột phải, phím tắt sao chép/DevTools).
+    /// </summary>
+    [AllowAnonymous]
+    [HttpPost("artworks/{id:guid}/security-events")]
+    public async Task<IActionResult> LogSecurityEvent(
+        Guid id,
+        [FromBody] LogSecurityEventRequest request,
+        CancellationToken ct)
+    {
+        var eventType = request.EventType?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (!AllowedSecurityEventTypes.Contains(eventType))
+        {
+            return BadRequest(new { message = "Loại sự kiện bảo mật không hợp lệ." });
+        }
+
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
+        var userAgent = Request.Headers.UserAgent.ToString();
+        Guid? userId = CurrentUserId != Guid.Empty ? CurrentUserId : null;
+        string? email = User.FindFirst(ClaimTypes.Email)?.Value ?? User.FindFirst("email")?.Value;
+        string? name = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("name")?.Value;
+
+        if (userId.HasValue && (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email)))
+        {
+            var userInfo = await _db.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId.Value)
+                .Select(u => new { u.FullName, u.UserName, u.Email })
+                .FirstOrDefaultAsync(ct);
+
+            if (userInfo is not null)
+            {
+                name ??= !string.IsNullOrWhiteSpace(userInfo.FullName) ? userInfo.FullName : userInfo.UserName;
+                email ??= userInfo.Email;
+            }
+        }
+
+        if (!userId.HasValue && !string.IsNullOrWhiteSpace(request.ReceiptToken))
+        {
+            var receiptOwner = await _db.ArtworkWatermarkReceipts
+                .AsNoTracking()
+                .Where(r => r.ReceiptToken == request.ReceiptToken.Trim())
+                .Select(r => new { r.ViewerUserId, r.ViewerName, r.ViewerEmail })
+                .FirstOrDefaultAsync(ct);
+
+            if (receiptOwner is not null)
+            {
+                userId = receiptOwner.ViewerUserId;
+                name ??= receiptOwner.ViewerName;
+                email ??= receiptOwner.ViewerEmail;
+            }
+        }
+
+        var artworkExists = await _db.Artworks
+            .AsNoTracking()
+            .AnyAsync(a => a.Id == id && !a.IsDeleted, ct);
+
+        var entry = new ArtworkSecurityEvent
+        {
+            ArtworkId = artworkExists ? id : null,
+            TargetId = id,
+            ReceiptToken = string.IsNullOrWhiteSpace(request.ReceiptToken)
+                ? null
+                : request.ReceiptToken.Trim()[..Math.Min(request.ReceiptToken.Trim().Length, 64)],
+            UserId = userId,
+            UserEmail = email,
+            UserName = name,
+            EventType = eventType,
+            Source = string.IsNullOrWhiteSpace(request.Source)
+                ? "marketplace"
+                : request.Source.Trim()[..Math.Min(request.Source.Trim().Length, 64)],
+            IpAddress = ip[..Math.Min(ip.Length, 64)],
+            UserAgent = string.IsNullOrWhiteSpace(userAgent)
+                ? null
+                : userAgent[..Math.Min(userAgent.Length, 500)],
+            Details = string.IsNullOrWhiteSpace(request.Details)
+                ? null
+                : request.Details.Trim()[..Math.Min(request.Details.Trim().Length, 500)],
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        _db.ArtworkSecurityEvents.Add(entry);
+        await _db.SaveChangesAsync(ct);
+
+        return OkEnvelope(new { logged = true, eventId = entry.Id });
+    }
+
+    /// <summary>
+    /// Lấy danh sách nhật ký sự kiện bảo mật tách riêng cho Admin/Moderator theo dõi hành vi chụp/lưu ảnh.
+    /// </summary>
+    [Authorize(Roles = UserRoleNames.Administrator + "," + UserRoleNames.Moderator)]
+    [HttpGet("artworks/forensic/security-events")]
+    public async Task<IActionResult> GetSecurityEvents(
+        [FromQuery] string? eventType = null,
+        [FromQuery] int limit = 50,
+        CancellationToken ct = default)
+    {
+        var take = Math.Clamp(limit, 1, 200);
+        var query = _db.ArtworkSecurityEvents
+            .AsNoTracking()
+            .Include(e => e.Artwork)
+            .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(eventType))
+        {
+            var filter = eventType.Trim().ToLowerInvariant();
+            query = query.Where(e => e.EventType == filter);
+        }
+
+        var items = await query
+            .OrderByDescending(e => e.CreatedAt)
+            .Take(take)
+            .Select(e => new
+            {
+                e.Id,
+                e.ArtworkId,
+                e.TargetId,
+                ArtworkTitle = e.Artwork != null ? e.Artwork.Title : null,
+                e.ReceiptToken,
+                e.UserId,
+                e.UserEmail,
+                e.UserName,
+                e.EventType,
+                e.Source,
+                e.IpAddress,
+                e.UserAgent,
+                e.Details,
+                e.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return OkEnvelope(items);
     }
 
     private Task<Stream?> LoadSourceImageStreamAsync(string sourceUrl, CancellationToken ct) =>
