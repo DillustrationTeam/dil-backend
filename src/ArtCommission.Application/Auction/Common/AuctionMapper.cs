@@ -295,12 +295,12 @@ public static class AuctionMapper
         return receipts;
     }
 
-    public static BidDto ToDto(Bid bid, string? bidderFullName = null) => new(
+    public static BidDto ToDto(Bid bid, string? bidderFullName = null, string? bidderAvatarUrl = null) => new(
         BidId: bid.Id,
         AuctionId: bid.AuctionId,
         BidderId: bid.BidderId,
         BidderFullName: bidderFullName,
-        Bidder: new BidderDto(bid.BidderId, bidderFullName),
+        Bidder: new BidderDto(bid.BidderId, bidderFullName, bidderAvatarUrl),
         Amount: bid.Amount,
         HoldAmount: bid.HoldAmount,
         BidStatus: bid.Status.ToString(),

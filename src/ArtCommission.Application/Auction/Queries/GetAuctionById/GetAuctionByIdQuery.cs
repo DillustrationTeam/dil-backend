@@ -111,11 +111,11 @@ public class GetAuctionByIdQueryHandler
 
         var bidderIds = rawBids.Select(b => b.BidderId).Distinct().ToList();
 
-        var bidderNames = await _db.Users
+        var bidderInfo = await _db.Users
             .AsNoTracking()
             .Where(u => bidderIds.Contains(u.Id))
-            .Select(u => new { u.Id, u.FullName })
-            .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+            .Select(u => new { u.Id, u.FullName, u.AvatarUrl })
+            .ToDictionaryAsync(u => u.Id, cancellationToken);
 
         var topBidderRows = await _db.Bids
             .AsNoTracking()
@@ -151,9 +151,11 @@ public class GetAuctionByIdQueryHandler
             row.BidCount)));
 
         var recentBids = rawBids
-            .Select(b => AuctionMapper.ToDto(
-                b,
-                bidderNames.TryGetValue(b.BidderId, out var name) ? name : null))
+            .Select(b =>
+            {
+                bidderInfo.TryGetValue(b.BidderId, out var info);
+                return AuctionMapper.ToDto(b, info?.FullName, info?.AvatarUrl);
+            })
             .ToList();
 
         var delivery = await _db.Set<AuctionDelivery>()

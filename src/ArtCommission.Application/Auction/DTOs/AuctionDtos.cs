@@ -224,7 +224,8 @@ public sealed record AuctionReceiptDto(
 /// </summary>
 public sealed record BidderDto(
     Guid UserId,
-    string? FullName
+    string? FullName,
+    string? AvatarUrl = null
 );
 
 public sealed record BidDto(

@@ -83,28 +83,30 @@ public class GetAuctionBidsQueryHandler
 
         var bidderIds = page.Select(b => b.BidderId).Distinct().ToList();
 
-        var bidderNames = await _db.Users
+        var bidderInfo = await _db.Users
             .AsNoTracking()
             .Where(u => bidderIds.Contains(u.Id))
-            .Select(u => new { u.Id, u.FullName })
-            .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+            .Select(u => new { u.Id, u.FullName, u.AvatarUrl })
+            .ToDictionaryAsync(u => u.Id, cancellationToken);
 
         var items = page
-            .Select(b => new BidDto(
-                BidId: b.Id,
-                AuctionId: b.AuctionId,
-                BidderId: b.BidderId,
-                BidderFullName: bidderNames.TryGetValue(b.BidderId, out var name) ? name : null,
-                Bidder: new BidderDto(
-                    b.BidderId,
-                    bidderNames.TryGetValue(b.BidderId, out var bidderName) ? bidderName : null),
+            .Select(b =>
+            {
+                bidderInfo.TryGetValue(b.BidderId, out var info);
+                return new BidDto(
+                    BidId: b.Id,
+                    AuctionId: b.AuctionId,
+                    BidderId: b.BidderId,
+                    BidderFullName: info?.FullName,
+                    Bidder: new BidderDto(b.BidderId, info?.FullName, info?.AvatarUrl),
                 Amount: b.Amount,
                 // Số tiền đang giữ chỉ trả cho chính chủ lượt đặt giá. Người ngoài (kể cả
                 // khách chưa đăng nhập) nhận 0 để không suy ra được quy mô ví của người khác.
                 HoldAmount: request.CurrentUserId == b.BidderId ? b.HoldAmount : 0m,
                 BidStatus: b.Status.ToString(),
                 HoldStatus: b.HoldStatus.ToString(),
-                PlacedAt: b.PlacedAt))
+                PlacedAt: b.PlacedAt);
+            })
             .ToList();
 
         var last = page.LastOrDefault();
