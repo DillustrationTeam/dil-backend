@@ -119,7 +119,14 @@ public class CommissionService : ICommissionService
         if (selectedPackage is null)
             throw new ArgumentException("Gói giá không tồn tại hoặc đã bị thay đổi. Vui lòng chọn lại.");
         await EnsurePackageSlotAvailableAsync(creator.Id, creator.RateCardJson, selectedPackage.Id, asArgumentError: true, cancellationToken);
-        var stages = selectedPackage.Milestones;
+        var stages = selectedPackage.Milestones is { Count: > 0 }
+            ? selectedPackage.Milestones
+            : selectedPackage.Price > 0
+                ? new List<ArtCommission.Application.ArtistStudio.Queries.GetCreatorRateCard.RateCardMilestoneDto>
+                {
+                    new(1, "Hoàn thiện (Final)", selectedPackage.Price, selectedPackage.MaxRevisions)
+                }
+                : selectedPackage.Milestones;
         if (selectedPackage.Price <= 0 || stages is null || stages.Count == 0
             || stages.Any(stage => stage is null || stage.Price <= 0 || stage.MaxRevisions < 0 || stage.MaxRevisions > 20 || string.IsNullOrWhiteSpace(stage.Title))
             || !stages.OrderBy(stage => stage.Sequence).Select(stage => stage.Sequence).SequenceEqual(Enumerable.Range(1, stages.Count))
