@@ -102,8 +102,80 @@ public class GetPayoutRequestsQueryHandler
                 "O", System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        if (!request.IsAdmin || rows.Count == 0)
+        {
+            var plainItems = rows
+                .Select(r => CreatePayoutRequestCommandHandler.MapToDto(r.Payout, r.BankAccount))
+                .ToList();
+
+            return (true, new CursorPage<PayoutRequestDto>(plainItems, nextCursor), []);
+        }
+
+        var userIds = rows.Select(r => r.Payout.UserId).Distinct().ToList();
+
+        var userNames = await _db.Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .Select(u => new { u.Id, u.FullName })
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+
+        var wallets = await _db.Wallets
+            .AsNoTracking()
+            .Where(w => userIds.Contains(w.UserId) && !w.IsDeleted)
+            .Select(w => new { w.Id, w.UserId, w.Balance, w.LockedBalance })
+            .ToListAsync(cancellationToken);
+
+        var walletByUser = wallets.ToDictionary(w => w.UserId);
+        var walletIds = wallets.Select(w => w.Id).ToList();
+
+        var allRecentTx = walletIds.Count == 0
+            ? []
+            : await _db.WalletTransactions
+                .AsNoTracking()
+                .Where(tx => walletIds.Contains(tx.WalletId) && !tx.IsDeleted)
+                .OrderByDescending(tx => tx.CreatedAt)
+                .Take(walletIds.Count * 5)
+                .Select(tx => new
+                {
+                    tx.WalletId,
+                    Dto = new PayoutWalletTransactionDto(
+                        tx.Id,
+                        tx.Type.ToString(),
+                        tx.Direction.ToString(),
+                        tx.Amount,
+                        tx.Note,
+                        tx.RefType,
+                        tx.RefId,
+                        tx.CreatedAt)
+                })
+                .ToListAsync(cancellationToken);
+
+        var txByWallet = allRecentTx
+            .GroupBy(x => x.WalletId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<PayoutWalletTransactionDto>)g.Take(5).Select(x => x.Dto).ToList());
+
         var items = rows
-            .Select(r => CreatePayoutRequestCommandHandler.MapToDto(r.Payout, r.BankAccount))
+            .Select(r =>
+            {
+                var dto = CreatePayoutRequestCommandHandler.MapToDto(r.Payout, r.BankAccount);
+                userNames.TryGetValue(r.Payout.UserId, out var requesterName);
+                walletByUser.TryGetValue(r.Payout.UserId, out var wallet);
+                IReadOnlyList<PayoutWalletTransactionDto>? recentTx = null;
+                if (wallet is not null)
+                {
+                    txByWallet.TryGetValue(wallet.Id, out recentTx);
+                }
+
+                return dto with
+                {
+                    RequesterName = requesterName,
+                    WalletBalance = wallet?.Balance,
+                    WalletLockedBalance = wallet?.LockedBalance,
+                    RecentWalletTransactions = recentTx ?? [],
+                };
+            })
             .ToList();
 
         return (true, new CursorPage<PayoutRequestDto>(items, nextCursor), []);

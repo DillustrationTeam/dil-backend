@@ -13,6 +13,18 @@ public record BankAccountDto(
     bool IsVerified
 );
 
+/// <summary>Giao dịch ví gần nhất phục vụ đối soát rút tiền cho Admin.</summary>
+public record PayoutWalletTransactionDto(
+    Guid WalletTransactionId,
+    string Type,
+    string Direction,
+    decimal Amount,
+    string? Note,
+    string? RefType,
+    Guid? RefId,
+    DateTimeOffset CreatedAt
+);
+
 /// <summary>Yêu cầu rút tiền (UC49).</summary>
 public record PayoutRequestDto(
     Guid PayoutRequestId,
@@ -24,5 +36,9 @@ public record PayoutRequestDto(
     DateTimeOffset? ProcessedAt,
     string? TransactionRef,
     string? RejectReason,
-    BankAccountDto? BankAccount
+    BankAccountDto? BankAccount,
+    string? RequesterName = null,
+    decimal? WalletBalance = null,
+    decimal? WalletLockedBalance = null,
+    IReadOnlyList<PayoutWalletTransactionDto>? RecentWalletTransactions = null
 );
