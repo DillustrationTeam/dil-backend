@@ -13,7 +13,9 @@ using ArtCommission.Application.ArtistStudio.Commands.CreateArtworkViewReceipt;
 using ArtCommission.Application.ArtistStudio.Queries.TraceArtworkForensic;
 using ArtCommission.Application.Commission.Interfaces;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Domain.Entities.ArtistStudio;
+using ArtCommission.Domain.Entities.Identity;
 using ArtCommission.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
@@ -34,6 +36,7 @@ public class ArtworkForensicController : ApiControllerBase
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IWebHostEnvironment _env;
     private readonly IConfiguration _config;
+    private readonly ITrustScoreService _trustScoreService;
 
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -62,7 +65,8 @@ public class ArtworkForensicController : ApiControllerBase
         IStorageService storageService,
         IHttpClientFactory httpClientFactory,
         IWebHostEnvironment env,
-        IConfiguration config)
+        IConfiguration config,
+        ITrustScoreService trustScoreService)
     {
         _watermarkService = watermarkService;
         _db = db;
@@ -70,6 +74,7 @@ public class ArtworkForensicController : ApiControllerBase
         _httpClientFactory = httpClientFactory;
         _env = env;
         _config = config;
+        _trustScoreService = trustScoreService;
     }
 
     /// <summary>
@@ -87,6 +92,57 @@ public class ArtworkForensicController : ApiControllerBase
         Guid? userId = CurrentUserId != Guid.Empty ? CurrentUserId : null;
         string? email = User.FindFirst(ClaimTypes.Email)?.Value;
         string? name = User.FindFirst(ClaimTypes.Name)?.Value;
+
+        if (!userId.HasValue)
+        {
+            var guestViolations = await GetGuestRecentViolationCountAsync(ip, ct);
+            if (guestViolations >= 3)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    error = new
+                    {
+                        code = "GUEST_VIEW_BLOCKED",
+                        title = $"IP của bạn tạm thời bị hạn chế xem tác phẩm ở chế độ khách do vi phạm bảo mật {guestViolations} lần trong 24 giờ. Vui lòng đăng nhập để tiếp tục."
+                    }
+                });
+            }
+        }
+        else
+        {
+            var viewer = await _db.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId.Value && !u.IsDeleted)
+                .Select(u => new { u.TrustScore, u.LockoutEnd })
+                .FirstOrDefaultAsync(ct);
+
+            if (viewer is not null)
+            {
+                if (viewer.LockoutEnd.HasValue && viewer.LockoutEnd > DateTimeOffset.UtcNow)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        error = new
+                        {
+                            code = "ACCOUNT_LOCKED",
+                            title = "Tài khoản của bạn đang bị tạm đình chỉ nên không thể xem tác phẩm bảo vệ."
+                        }
+                    });
+                }
+
+                if (viewer.TrustScore < 50)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        error = new
+                        {
+                            code = "TRUST_SCORE_RESTRICTED",
+                            title = $"Tài khoản đang bị hạn chế quyền xem tác phẩm bảo vệ do điểm uy tín dưới ngưỡng 50 ({viewer.TrustScore}/100)."
+                        }
+                    });
+                }
+            }
+        }
 
         var command = new CreateArtworkViewReceiptCommand(
             ArtworkId: id,
@@ -689,7 +745,55 @@ public class ArtworkForensicController : ApiControllerBase
         _db.ArtworkSecurityEvents.Add(entry);
         await _db.SaveChangesAsync(ct);
 
-        return OkEnvelope(new { logged = true, eventId = entry.Id });
+        TrustScoreChangeResult? trustScoreResult = null;
+        object? guestRestriction = null;
+        if (userId.HasValue)
+        {
+            trustScoreResult = await _trustScoreService.ApplySecurityEventPenaltyAsync(
+                userId.Value,
+                eventType,
+                id,
+                entry.Id,
+                ct);
+        }
+        else if (eventType != "window_blur")
+        {
+            var guestViolations = await GetGuestRecentViolationCountAsync(ip, ct);
+            var guestWarning = guestViolations <= 1
+                ? "Cảnh báo lần 1 (Khách): Hành vi chụp/lưu tác phẩm đã được ghi nhận theo địa chỉ IP. Tái phạm từ 3 lần trong 24h sẽ bị khóa xem ở chế độ khách."
+                : guestViolations == 2
+                    ? "Cảnh báo lần 2 (Khách): Tái phạm thêm 1 lần nữa trong 24h, IP của bạn sẽ bị chặn xem tác phẩm cho đến khi đăng nhập!"
+                    : $"IP của bạn đã vi phạm bảo mật lần thứ {guestViolations} trong 24h và bị hạn chế xem tác phẩm ở chế độ khách. Vui lòng đăng nhập để tiếp tục.";
+
+            guestRestriction = new
+            {
+                violationCount = guestViolations,
+                blocked = guestViolations >= 3,
+                warningMessage = guestWarning
+            };
+        }
+
+        return OkEnvelope(new
+        {
+            logged = true,
+            eventId = entry.Id,
+            trustScore = trustScoreResult,
+            guestRestriction
+        });
+    }
+
+    private Task<int> GetGuestRecentViolationCountAsync(string ip, CancellationToken ct)
+    {
+        var normalizedIp = ip[..Math.Min(ip.Length, 64)];
+        var since = DateTime.UtcNow.AddHours(-24);
+        return _db.ArtworkSecurityEvents
+            .AsNoTracking()
+            .CountAsync(e =>
+                e.UserId == null &&
+                e.IpAddress == normalizedIp &&
+                e.EventType != "window_blur" &&
+                e.CreatedAt >= since,
+                ct);
     }
 
     /// <summary>
@@ -712,6 +816,11 @@ public class ArtworkForensicController : ApiControllerBase
         {
             var filter = eventType.Trim().ToLowerInvariant();
             query = query.Where(e => e.EventType == filter);
+        }
+        else
+        {
+            // Mặc định chỉ hiển thị các hành vi nghi vấn thực sự, loại bỏ mất focus thông thường.
+            query = query.Where(e => e.EventType != "window_blur");
         }
 
         var items = await query
@@ -736,7 +845,101 @@ public class ArtworkForensicController : ApiControllerBase
             })
             .ToListAsync(ct);
 
-        return OkEnvelope(items);
+        var userIds = items
+            .Where(x => x.UserId.HasValue)
+            .Select(x => x.UserId!.Value)
+            .Distinct()
+            .ToList();
+
+        var userScores = userIds.Count > 0
+            ? await _db.Users
+                .AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.TrustScore, ct)
+            : new Dictionary<Guid, int>();
+
+        var enriched = items.Select(e =>
+        {
+            int? score = e.UserId.HasValue && userScores.TryGetValue(e.UserId.Value, out var s) ? s : null;
+            return new
+            {
+                e.Id,
+                e.ArtworkId,
+                e.TargetId,
+                e.ArtworkTitle,
+                e.ReceiptToken,
+                e.UserId,
+                e.UserEmail,
+                e.UserName,
+                e.EventType,
+                e.Source,
+                e.IpAddress,
+                e.UserAgent,
+                e.Details,
+                e.CreatedAt,
+                PenaltyDelta = TrustScoreService.GetSecurityEventPenaltyDelta(e.EventType),
+                UserTrustScore = score,
+                UserTrustTier = score.HasValue ? TrustScoreTiers.GetTier(score.Value) : null,
+                UserTrustTierLabel = score.HasValue ? TrustScoreTiers.GetTierLabel(score.Value) : null
+            };
+        });
+
+        return OkEnvelope(enriched);
+    }
+
+    /// <summary>
+    /// Lấy điểm uy tín hiện tại, phân hạng, bảng quy tắc xử phạt và lịch sử biến động điểm của người dùng đang đăng nhập.
+    /// </summary>
+    [Authorize]
+    [HttpGet("forensic/my-trust-score")]
+    public async Task<IActionResult> GetMyTrustScore(CancellationToken ct)
+    {
+        if (CurrentUserId == Guid.Empty)
+        {
+            return UnauthorizedEnvelope();
+        }
+
+        var user = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == CurrentUserId && !u.IsDeleted)
+            .Select(u => new { u.Id, u.TrustScore, u.TrustScoreUpdatedAt, u.LockoutEnd })
+            .FirstOrDefaultAsync(ct);
+
+        if (user is null)
+        {
+            return NotFoundEnvelope("Không tìm thấy người dùng.");
+        }
+
+        var logs = await _db.UserTrustScoreLogs
+            .AsNoTracking()
+            .Where(l => l.UserId == CurrentUserId && !l.IsDeleted)
+            .OrderByDescending(l => l.CreatedAt)
+            .Take(30)
+            .Select(l => new
+            {
+                l.Id,
+                l.Delta,
+                l.ScoreBefore,
+                l.ScoreAfter,
+                l.ReasonCode,
+                l.Reason,
+                l.SourceType,
+                l.AutoPenaltyAction,
+                l.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return OkEnvelope(new
+        {
+            userId = user.Id,
+            trustScore = user.TrustScore,
+            tier = TrustScoreTiers.GetTier(user.TrustScore),
+            tierLabel = TrustScoreTiers.GetTierLabel(user.TrustScore),
+            updatedAt = user.TrustScoreUpdatedAt,
+            isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow,
+            lockoutEnd = user.LockoutEnd,
+            logs
+        });
     }
 
     private Task<Stream?> LoadSourceImageStreamAsync(string sourceUrl, CancellationToken ct) =>

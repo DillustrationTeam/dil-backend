@@ -131,6 +131,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
 
     // Module Identity & User Sanctions (SCR-23 / UC31)
     public DbSet<UserSanction> UserSanctions => Set<UserSanction>();
+    public DbSet<UserTrustScoreLog> UserTrustScoreLogs => Set<UserTrustScoreLog>();
 
     // Module Event & Contest (Module 10)
     public DbSet<PlatformEvent> PlatformEvents => Set<PlatformEvent>();
@@ -148,7 +149,9 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
         base.OnModelCreating(builder);
 
         // Database-First Table Name Mappings
-        builder.Entity<ApplicationUser>().ToTable("Users");
+        builder.Entity<ApplicationUser>().ToTable("Users")
+            .Property(u => u.TrustScore)
+            .HasDefaultValue(100);
         builder.Entity<IdentityRole<Guid>>().ToTable("Roles");
         builder.Entity<IdentityUserRole<Guid>>().ToTable("UserRoles");
         builder.Entity<IdentityUserClaim<Guid>>().ToTable("UserClaims");

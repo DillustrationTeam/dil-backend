@@ -1,5 +1,6 @@
 using System.Globalization;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Application.ArtistStudio.DTOs;
 using ArtCommission.Application.Commission.DTOs;
 using ArtCommission.Application.Commission.Interfaces;
@@ -33,11 +34,12 @@ public class CommissionService : ICommissionService
     private readonly ILogger<CommissionService>? _logger;
     private readonly IEmailService? _emailService;
     private readonly IArtworkWatermarkService? _artworkWatermarkService;
+    private readonly ITrustScoreService? _trustScoreService;
 
     public CommissionService(AppDbContext dbContext, IWalletService walletService, IWatermarkService watermarkService,
         IStorageService storageService, IVoucherCheckService voucherCheckService,
         INotificationPublisher? notifications = null, ILogger<CommissionService>? logger = null, IEmailService? emailService = null,
-        IArtworkWatermarkService? artworkWatermarkService = null)
+        IArtworkWatermarkService? artworkWatermarkService = null, ITrustScoreService? trustScoreService = null)
     {
         _dbContext = dbContext;
         _walletService = walletService;
@@ -48,6 +50,7 @@ public class CommissionService : ICommissionService
         _logger = logger;
         _emailService = emailService;
         _artworkWatermarkService = artworkWatermarkService;
+        _trustScoreService = trustScoreService;
     }
 
     private static ulong GenerateNonZeroPayload()
@@ -1198,6 +1201,32 @@ public class CommissionService : ICommissionService
 
         commission.EscrowStatus = EscrowStatus.Released;
         commission.UpdatedAt = DateTimeOffset.UtcNow;
+
+        if (_trustScoreService != null)
+        {
+            var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+            if (creatorUserId != Guid.Empty)
+            {
+                await _trustScoreService.AdjustScoreAsync(
+                    creatorUserId,
+                    +3,
+                    "commission_completed",
+                    $"Hoàn thành đơn đặt vẽ: {commission.Title}",
+                    sourceType: "Commission",
+                    sourceId: commission.Id,
+                    triggerAutoEscalation: false,
+                    ct: cancellationToken);
+            }
+            await _trustScoreService.AdjustScoreAsync(
+                clientId,
+                +2,
+                "commission_completed_client",
+                $"Hoàn tất nghiệm thu đơn đặt vẽ: {commission.Title}",
+                sourceType: "Commission",
+                sourceId: commission.Id,
+                triggerAutoEscalation: false,
+                ct: cancellationToken);
+        }
     }
 
     public Task<FinalDownloadDto> GetFinalDownloadUrlAsync(Guid id, Guid userId, CancellationToken cancellationToken = default) =>

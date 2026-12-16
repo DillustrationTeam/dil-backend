@@ -26,6 +26,10 @@ public class ApplicationUser : IdentityUser<Guid>
     public string? Bio { get; set; }
     public List<string> SocialLinks { get; set; } = new();
 
+    // Điểm uy tín người dùng (0 - 100, mặc định 100)
+    public int TrustScore { get; set; } = 100;
+    public DateTimeOffset? TrustScoreUpdatedAt { get; set; }
+
     // Navigation Properties
     public virtual ICollection<RefreshToken> RefreshTokens { get; set; } = new List<RefreshToken>();
 }

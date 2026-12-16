@@ -27,5 +27,11 @@ public sealed record UserAdminListItemDto
 
     public decimal WalletLockedBalance { get; set; }
 
+    public int TrustScore { get; set; } = 100;
+
+    public string TrustTier { get; set; } = "Good";
+
+    public string TrustTierLabel { get; set; } = "Tốt";
+
     public DateTimeOffset CreatedAt { get; set; }
 }

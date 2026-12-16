@@ -29,7 +29,28 @@ public sealed record UserAdminDetailDto
 
     public UserAdminWalletDto? Wallet { get; set; }
 
+    public int TrustScore { get; set; } = 100;
+
+    public string TrustTier { get; set; } = "Good";
+
+    public string TrustTierLabel { get; set; } = "Tốt";
+
     public List<UserSanctionHistoryDto> SanctionsHistory { get; set; } = new();
+
+    public List<UserTrustScoreLogDto> TrustScoreLogs { get; set; } = new();
+}
+
+public sealed record UserTrustScoreLogDto
+{
+    public Guid Id { get; set; }
+    public int Delta { get; set; }
+    public int ScoreBefore { get; set; }
+    public int ScoreAfter { get; set; }
+    public string ReasonCode { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string? SourceType { get; set; }
+    public string? AutoPenaltyAction { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 public sealed record UserAdminWalletDto

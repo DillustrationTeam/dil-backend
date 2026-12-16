@@ -17,7 +17,10 @@ public record CreatorProfileDto(
     int FollowerCount,
     DateTimeOffset CreatedAt,
     int AvailableSlots = 0,
-    string? AvatarUrl = null
+    string? AvatarUrl = null,
+    int TrustScore = 100,
+    string TrustTier = "Good",
+    string TrustTierLabel = "Tốt"
 );
 
 public record CreateCreatorProfileRequest(

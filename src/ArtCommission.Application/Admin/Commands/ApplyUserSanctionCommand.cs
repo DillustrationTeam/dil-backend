@@ -78,10 +78,15 @@ public class ApplyUserSanctionCommandHandler
             var actionType = request.ActionType.Trim();
             var reason = request.Reason.Trim();
             string resultSummary;
+            var now = DateTimeOffset.UtcNow;
+            var scoreBefore = Math.Clamp(user.TrustScore, 0, 100);
+            int scoreDelta = 0;
+            Guid? sanctionId = null;
 
             switch (actionType)
             {
                 case SanctionActionTypes.Warn:
+                    scoreDelta = -10;
                     var warnSanction = new UserSanction
                     {
                         UserId = user.Id,
@@ -104,10 +109,12 @@ public class ApplyUserSanctionCommandHandler
                         CreatedAt = DateTimeOffset.UtcNow
                     });
 
+                    sanctionId = warnSanction.Id;
                     resultSummary = "Đã gửi cảnh cáo vi phạm chính sách tới người dùng.";
                     break;
 
                 case SanctionActionTypes.Suspend:
+                    scoreDelta = -30;
                     var days = request.DurationDays ?? 7;
                     var lockoutEnd = DateTimeOffset.UtcNow.AddDays(days);
 
@@ -149,10 +156,12 @@ public class ApplyUserSanctionCommandHandler
                         CreatedAt = DateTimeOffset.UtcNow
                     });
 
+                    sanctionId = suspendSanction.Id;
                     resultSummary = $"Đã đình chỉ tài khoản người dùng trong {days} ngày (đến {lockoutEnd:dd/MM/yyyy HH:mm}). Toàn bộ phiên đăng nhập đã được thu hồi.";
                     break;
 
                 case SanctionActionTypes.Ban:
+                    scoreDelta = -scoreBefore;
                     user.LockoutEnabled = true;
                     user.LockoutEnd = DateTimeOffset.MaxValue;
                     user.UpdatedAt = DateTimeOffset.UtcNow;
@@ -190,10 +199,12 @@ public class ApplyUserSanctionCommandHandler
                         CreatedAt = DateTimeOffset.UtcNow
                     });
 
+                    sanctionId = banSanction.Id;
                     resultSummary = "Đã khóa vĩnh viễn tài khoản người dùng và thu hồi toàn bộ phiên đăng nhập.";
                     break;
 
                 case SanctionActionTypes.Unban:
+                    scoreDelta = scoreBefore < 50 ? (50 - scoreBefore) : 0;
                     user.LockoutEnd = null;
                     user.UpdatedAt = DateTimeOffset.UtcNow;
 
@@ -219,11 +230,35 @@ public class ApplyUserSanctionCommandHandler
                         CreatedAt = DateTimeOffset.UtcNow
                     });
 
+                    sanctionId = unbanSanction.Id;
                     resultSummary = "Đã mở khóa tài khoản người dùng thành công.";
                     break;
 
                 default:
                     return (false, string.Empty, new[] { "Loại chế tài không hợp lệ." });
+            }
+
+            if (scoreDelta != 0 || actionType == SanctionActionTypes.Ban)
+            {
+                var scoreAfter = Math.Clamp(scoreBefore + scoreDelta, 0, 100);
+                var actualDelta = scoreAfter - scoreBefore;
+                user.TrustScore = scoreAfter;
+                user.TrustScoreUpdatedAt = now;
+
+                _db.UserTrustScoreLogs.Add(new UserTrustScoreLog
+                {
+                    UserId = user.Id,
+                    Delta = actualDelta,
+                    ScoreBefore = scoreBefore,
+                    ScoreAfter = scoreAfter,
+                    ReasonCode = $"sanction_{actionType.ToLowerInvariant()}",
+                    Reason = $"Chế tài {actionType} từ Admin: {reason}",
+                    SourceType = "UserSanction",
+                    SourceId = sanctionId,
+                    ActorUserId = request.AdminId,
+                    AutoPenaltyAction = actionType,
+                    CreatedAt = now
+                });
             }
 
             await _db.SaveChangesAsync(cancellationToken);

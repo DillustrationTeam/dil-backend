@@ -128,6 +128,7 @@ public interface IApplicationDbContext
     // Module Identity & User Sanctions (SCR-23 / UC31)
     DbSet<ApplicationUser> Users { get; }
     DbSet<UserSanction> UserSanctions { get; }
+    DbSet<UserTrustScoreLog> UserTrustScoreLogs { get; }
     DbSet<RefreshToken> RefreshTokens { get; }
     DbSet<EmailVerificationCode> EmailVerificationCodes { get; }
     DbSet<TwoFactorRecoveryCode> TwoFactorRecoveryCodes { get; }
