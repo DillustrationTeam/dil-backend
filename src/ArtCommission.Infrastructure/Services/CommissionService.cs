@@ -1064,6 +1064,19 @@ public class CommissionService : ICommissionService
         return ToDeliverablesDto(manifest);
     }
 
+    public async Task<(Stream Stream, string FileName)> OpenDeliverableStreamAsync(Guid id, string fileId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        var commission = await PartyCommissionAsync(id, userId, cancellationToken);
+        await _dbContext.Entry(commission).Collection(c => c.Milestones).LoadAsync(cancellationToken);
+        var lastMilestone = commission.Milestones.OrderByDescending(m => m.Sequence).FirstOrDefault();
+        var manifest = await LoadStoredManifestAsync(lastMilestone, cancellationToken);
+        var target = manifest.Files.FirstOrDefault(f => string.Equals(f.Id, fileId, StringComparison.Ordinal))
+            ?? throw new KeyNotFoundException("Deliverable file not found.");
+        var stream = await _storageService.OpenPrivateReadAsync(target.StorageKey, cancellationToken)
+            ?? throw new KeyNotFoundException("Deliverable file content is unavailable.");
+        return (stream, target.Name);
+    }
+
     public async Task<DeliverablesManifestDto> DeleteDeliverableFileAsync(Guid id, string fileId, Guid creatorId, CancellationToken cancellationToken = default)
     {
         var commission = await OwnedCommissionAsync(id, creatorId, creator: true, cancellationToken);
