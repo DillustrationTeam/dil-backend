@@ -38,6 +38,7 @@ public record PayoutRequestDto(
     string? RejectReason,
     BankAccountDto? BankAccount,
     string? RequesterName = null,
+    string? RequesterAvatarUrl = null,
     decimal? WalletBalance = null,
     decimal? WalletLockedBalance = null,
     IReadOnlyList<PayoutWalletTransactionDto>? RecentWalletTransactions = null

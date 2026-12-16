@@ -113,11 +113,11 @@ public class GetPayoutRequestsQueryHandler
 
         var userIds = rows.Select(r => r.Payout.UserId).Distinct().ToList();
 
-        var userNames = await _db.Users
+        var userInfos = await _db.Users
             .AsNoTracking()
             .Where(u => userIds.Contains(u.Id))
-            .Select(u => new { u.Id, u.FullName })
-            .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+            .Select(u => new { u.Id, u.FullName, u.AvatarUrl })
+            .ToDictionaryAsync(u => u.Id, cancellationToken);
 
         var wallets = await _db.Wallets
             .AsNoTracking()
@@ -160,7 +160,7 @@ public class GetPayoutRequestsQueryHandler
             .Select(r =>
             {
                 var dto = CreatePayoutRequestCommandHandler.MapToDto(r.Payout, r.BankAccount);
-                userNames.TryGetValue(r.Payout.UserId, out var requesterName);
+                userInfos.TryGetValue(r.Payout.UserId, out var userInfo);
                 walletByUser.TryGetValue(r.Payout.UserId, out var wallet);
                 IReadOnlyList<PayoutWalletTransactionDto>? recentTx = null;
                 if (wallet is not null)
@@ -170,7 +170,8 @@ public class GetPayoutRequestsQueryHandler
 
                 return dto with
                 {
-                    RequesterName = requesterName,
+                    RequesterName = userInfo?.FullName,
+                    RequesterAvatarUrl = userInfo?.AvatarUrl,
                     WalletBalance = wallet?.Balance,
                     WalletLockedBalance = wallet?.LockedBalance,
                     RecentWalletTransactions = recentTx ?? [],
