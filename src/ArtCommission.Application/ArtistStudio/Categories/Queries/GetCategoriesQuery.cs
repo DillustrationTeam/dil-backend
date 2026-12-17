@@ -34,7 +34,7 @@ public sealed class GetCategoriesQueryHandler : IRequestHandler<GetCategoriesQue
                 c.Description,
                 c.DisplayOrder,
                 c.IsActive,
-                c.Artworks.Count(a => !a.IsDeleted && a.ModerationStatus == "Approved" && !a.CreatorProfile!.IsDeleted)
+                c.Artworks.Count(a => !a.IsDeleted && a.ModerationStatus == "Approved" && !a.CreatorProfile!.IsDeleted && !a.Title.StartsWith("[DEMO]"))
             ))
             .ToListAsync(cancellationToken);
     }

@@ -293,6 +293,14 @@ public class CommissionsController : ControllerBase
         return Ok(new ApiResponse<DeliverablesManifestDto>(manifest));
     }
 
+    [HttpGet("{id:guid}/deliverables/{fileId}/stream")]
+    public async Task<IActionResult> StreamDeliverableFile(Guid id, string fileId, CancellationToken ct)
+    {
+        var userId = GetCurrentUserId();
+        var (stream, fileName) = await _commissionService.OpenDeliverableStreamAsync(id, fileId, userId, ct);
+        return File(stream, "application/octet-stream", fileName);
+    }
+
     [HttpDelete("{id:guid}/deliverables/{fileId}")]
     [Authorize(Roles = "Creator")]
     public async Task<IActionResult> DeleteDeliverableFile(Guid id, string fileId, CancellationToken ct)

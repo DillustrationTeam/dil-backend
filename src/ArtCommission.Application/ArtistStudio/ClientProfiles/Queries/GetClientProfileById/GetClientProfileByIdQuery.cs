@@ -1,6 +1,7 @@
 using ArtCommission.Application.ArtistStudio.ClientProfiles;
 using ArtCommission.Application.ArtistStudio.ClientProfiles.DTOs;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Domain.Entities.Identity;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 
@@ -51,7 +52,10 @@ public class GetClientProfileByIdQueryHandler : IRequestHandler<GetClientProfile
             profile?.Timezone,
             profile?.PreferredLanguages ?? new List<string>(),
             profile?.UsernameChangedAt,
-            publicVisibleTabs
+            publicVisibleTabs,
+            user.TrustScore,
+            TrustScoreTiers.GetTier(user.TrustScore),
+            TrustScoreTiers.GetTierLabel(user.TrustScore)
         ), Array.Empty<string>());
     }
 }

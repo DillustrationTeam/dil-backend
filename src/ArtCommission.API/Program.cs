@@ -169,6 +169,11 @@ builder.Services.Configure<AuctionEndingSoonSettings>(
     builder.Configuration.GetSection("AuctionEndingSoon"));
 builder.Services.AddHostedService<AuctionEndingSoonWorker>();
 
+// 3d-6. Job nhắc NGƯỜI BÁN gửi bằng chứng kháng cáo mỗi giờ trong 24h kể từ khi người mua khiếu nại
+builder.Services.Configure<SellerAppealReminderSettings>(
+    builder.Configuration.GetSection("SellerAppealReminder"));
+builder.Services.AddHostedService<SellerAppealReminderWorker>();
+
 // 3c. Cổng thanh toán payOS
 // Secret lấy từ User Secrets (dev) hoặc biến môi trường PayOS__ClientId / PayOS__ApiKey / PayOS__ChecksumKey.
 builder.Services.Configure<PayOsOptions>(builder.Configuration.GetSection(PayOsOptions.SectionName));
@@ -213,6 +218,7 @@ builder.Services.AddHttpClient<IGoogleUserInfoService, GoogleUserInfoService>();
 // 3e. UC45 — Notification: ghi DB + đẩy SignalR real-time
 builder.Services.AddScoped<INotificationPublisher, SignalRNotificationPublisher>();
 builder.Services.AddScoped<IEventSubmissionRealtimePublisher, SignalREventSubmissionRealtimePublisher>();
+builder.Services.AddScoped<ArtCommission.Application.Common.Services.ITrustScoreService, ArtCommission.Application.Common.Services.TrustScoreService>();
 
 // 3f. UC50 — Voucher: kiểm tra mã dùng chung (checkout, redeem)
 builder.Services.AddScoped<IVoucherCheckService, VoucherCheckService>();

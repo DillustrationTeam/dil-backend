@@ -64,7 +64,7 @@ public class GetAuctionCertificateQueryHandler
         }
 
         // Chứng nhận chứa danh tính người mua (họ tên, userId), giá chốt và chữ ký số.
-        // Chỉ người thắng, người bán hoặc Ban quản trị được đọc â€” không để lộ cho người lạ.
+        // Chỉ người thắng, người bán hoặc Ban quản trị được đọc — không để lộ cho người lạ.
         var isParticipant = request.CurrentUserId.HasValue
                             && (request.CurrentUserId.Value == auction.WinnerId
                                 || request.CurrentUserId.Value == auction.SellerId);

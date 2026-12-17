@@ -1,10 +1,14 @@
 using ArtCommission.Application.Admin.DTOs;
 using ArtCommission.Application.Admin.Queries;
+using ArtCommission.Application.Ai.Commands.SummarizeAuctionStats;
 using ArtCommission.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ArtCommission.API.Controllers;
+
+/// <summary>Thân request nhờ AI tóm tắt số liệu đấu giá (văn bản số liệu do admin console gửi lên).</summary>
+public sealed record AdminAuctionAiSummaryRequest(string StatsText);
 
 /// <summary>
 /// Bảng điều khiển tổng quan hệ thống &amp; Các chỉ số tài chính KPIs (SCR-24 / UC32).
@@ -44,5 +48,24 @@ public class AdminDashboardController : ApiControllerBase
         var query = new GetAdminFinancialKpisQuery();
         var result = await Mediator.Send(query, cancellationToken);
         return OkEnvelope(result);
+    }
+
+    /// <summary>
+    /// AI tóm tắt & nhận xét bảng số liệu đấu giá toàn hệ thống (trang /admin/auctions).
+    /// Client chỉ gọi 1 lần mỗi ngày (cache localStorage theo ngày).
+    /// </summary>
+    [HttpPost("auction-ai-summary")]
+    [ProducesResponseType(typeof(AuctionAiSummaryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> SummarizeAuctionStats(
+        [FromBody] AdminAuctionAiSummaryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var (success, data, errors) = await Mediator.Send(
+            new SummarizeAuctionStatsCommand(request?.StatsText ?? string.Empty),
+            cancellationToken);
+        return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
 }

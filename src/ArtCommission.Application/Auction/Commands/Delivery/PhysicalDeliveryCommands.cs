@@ -784,6 +784,8 @@ public class DisputePhysicalDeliveryCommandHandler
             : null;
         delivery.DisputeVideoUrl = videoUrl;
         delivery.IsPostPayoutDispute = isPostPayout;
+        // Mốc mở khiếu nại: hạn 24 giờ để người bán gửi bằng chứng kháng cáo tính từ đây.
+        delivery.DisputeOpenedAt = now;
         delivery.DisputeResolution = null;
         delivery.DisputeResolvedAt = null;
         delivery.DisputeResolvedNote = null;
@@ -823,8 +825,8 @@ public class DisputePhysicalDeliveryCommandHandler
                     ? "Người mua phản ánh đơn hàng sau khi đã giải ngân"
                     : "Khiếu nại đơn giao tranh",
                 body: isPostPayout
-                    ? $"Người mua báo vấn đề với tranh vật lý phiên #{shortId}: {request.DisputeReason.Trim()}. Tiền bán tranh đã về ví bạn nên sàn không thể tự động hoàn lại — Ban quản trị sẽ đối soát bưu cục và điểm uy tín của bạn có thể bị ảnh hưởng."
-                    : $"Người mua đã gửi khiếu nại về phiên #{shortId}: {request.DisputeReason.Trim()}. Ký quỹ đang bị đóng băng, Ban quản trị sẽ đối soát bưu cục.",
+                    ? $"Người mua báo vấn đề với tranh vật lý phiên #{shortId}: {request.DisputeReason.Trim()}. Tiền bán tranh đã về ví bạn nên sàn không thể tự động hoàn lại — Ban quản trị sẽ đối soát bưu cục và điểm uy tín của bạn có thể bị ảnh hưởng. Bạn có {SubmitSellerAppealCommandHandler.AppealWindowHours} giờ để gửi bằng chứng kháng cáo."
+                    : $"Người mua đã gửi khiếu nại về phiên #{shortId}: {request.DisputeReason.Trim()}. Ký quỹ đang bị đóng băng, Ban quản trị sẽ đối soát bưu cục. Bạn có {SubmitSellerAppealCommandHandler.AppealWindowHours} giờ để gửi bằng chứng kháng cáo.",
                 refType: "Auction",
                 refId: auction.Id,
                 cancellationToken: cancellationToken);

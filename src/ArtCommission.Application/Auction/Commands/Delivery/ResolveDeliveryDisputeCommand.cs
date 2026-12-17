@@ -286,6 +286,23 @@ public class ResolveDeliveryDisputeCommandHandler
             }
         }
 
+        // Người bán đã gửi bằng chứng kháng cáo trong hạn 24h: kết quả phân xử chính là kết quả
+        // kháng cáo — chốt luôn trạng thái để hai bên không còn thấy "Đang chờ xử lý".
+        if (string.Equals(
+                delivery.SellerAppealStatus,
+                SubmitSellerAppealCommandHandler.PendingStatus,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            var appealAccepted = decision == ReleaseDecision;
+            delivery.SellerAppealStatus = appealAccepted
+                ? SubmitSellerAppealCommandHandler.AcceptedStatus
+                : SubmitSellerAppealCommandHandler.RejectedStatus;
+            delivery.SellerAppealResolvedAt = now;
+            delivery.SellerAppealResolvedNote = note;
+            delivery.SellerAppealResolvedBy = request.AdminUserId;
+            delivery.UpdatedAt = now;
+        }
+
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 

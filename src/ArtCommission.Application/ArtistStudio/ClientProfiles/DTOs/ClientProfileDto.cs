@@ -14,5 +14,8 @@ public record ClientProfileDto(
     string? Timezone,
     IReadOnlyList<string> PreferredLanguages,
     DateTimeOffset? UsernameChangedAt = null,
-    IReadOnlyList<string>? PublicVisibleTabs = null
+    IReadOnlyList<string>? PublicVisibleTabs = null,
+    int TrustScore = 100,
+    string TrustTier = "Good",
+    string TrustTierLabel = "Tốt"
 );

@@ -1,4 +1,5 @@
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Application.Notifications.Common;
 using ArtCommission.Application.Payment.Common;
 using ArtCommission.Domain.Entities.Auction;
@@ -56,17 +57,20 @@ public class AuctionPenaltyService : IAuctionPenaltyService
     private readonly IWalletService _walletService;
     private readonly INotificationPublisher _notifications;
     private readonly ILogger<AuctionPenaltyService> _logger;
+    private readonly ITrustScoreService? _trustScoreService;
 
     public AuctionPenaltyService(
         IApplicationDbContext db,
         IWalletService walletService,
         INotificationPublisher notifications,
-        ILogger<AuctionPenaltyService> logger)
+        ILogger<AuctionPenaltyService> logger,
+        ITrustScoreService? trustScoreService = null)
     {
         _db = db;
         _walletService = walletService;
         _notifications = notifications;
         _logger = logger;
+        _trustScoreService = trustScoreService;
     }
 
     public async Task<decimal> GetActiveSurchargeAsync(Guid sellerId, CancellationToken cancellationToken = default)
@@ -169,6 +173,19 @@ public class AuctionPenaltyService : IAuctionPenaltyService
         await _db.SaveChangesAsync(cancellationToken);
 
         await NotifySellerAsync(penalty, auction, cancellationToken);
+
+        if (_trustScoreService != null)
+        {
+            await _trustScoreService.AdjustScoreAsync(
+                auction.SellerId,
+                -15,
+                "auction_strike",
+                $"Vi phạm giao hàng đấu giá #{auction.Id.ToString()[..8]} (Mức strike {step})",
+                sourceType: "AuctionPenalty",
+                sourceId: penalty.Id,
+                triggerAutoEscalation: true,
+                ct: cancellationToken);
+        }
 
         _logger.LogWarning(
             "Seller {SellerId} reached penalty step {Step} after delivery {DeliveryId} (escrow released: {Released}).",

@@ -73,7 +73,7 @@ public class GetArtworksQueryHandler : IRequestHandler<GetArtworksQuery, (bool S
                 CreatorName = x.CreatorProfile != null ? x.CreatorProfile.DisplayName : null,
                 Style = x.Style,
                 CategoryId = x.CategoryId,
-                CategoryName = x.Category != null ? x.Category.Name : x.Style,
+                CategoryName = x.Category != null ? x.Category.Name : null,
                 LicenseType = x.LicenseType,
                 StartingPrice = x.StartingPrice
             })

@@ -88,12 +88,38 @@ public class DeadlineRiskPredictor : IDeadlineRiskPredictor
         var unfinishedMilestones = totalMilestones - approvedMilestones;
         var totalRevisions = milestones.Sum(m => m.RevisionCount);
 
+        // Tính tỉ lệ trễ hạn lịch sử của Creator trên các đơn trước đó (không tính đơn hiện tại)
+        var priorOrders = await _db.Commissions
+            .AsNoTracking()
+            .Where(c => c.CreatorId == commission.CreatorId && c.Id != commission.Id && !c.IsDeleted && c.DeadlineAt.HasValue)
+            .Select(c => new { c.Status, c.DeadlineAt, c.CreatedAt, c.UpdatedAt })
+            .ToListAsync(cancellationToken);
+
+        var histOnTime = 0;
+        var histLate = 0;
+        foreach (var po in priorOrders)
+        {
+            if (po.Status is CommissionStatus.Completed or CommissionStatus.Delivered)
+            {
+                var finishAt = po.UpdatedAt ?? po.CreatedAt;
+                if (finishAt > po.DeadlineAt!.Value) histLate++;
+                else histOnTime++;
+            }
+            else if (po.Status is CommissionStatus.InProgress or CommissionStatus.Disputed)
+            {
+                if (now > po.DeadlineAt!.Value) histLate++;
+            }
+        }
+        var histTotal = histOnTime + histLate;
+        var historicalLateRate = histTotal == 0 ? 0m : (decimal)histLate / histTotal * 100m;
+
         var score = ComputeScore(
             commission.DeadlineAt,
             now,
             totalMilestones,
             unfinishedMilestones,
-            totalRevisions);
+            totalRevisions,
+            historicalLateRate);
 
         var level = AiAndRevenueEnumNames.RiskLevelFromScore(score);
 
@@ -129,7 +155,8 @@ public class DeadlineRiskPredictor : IDeadlineRiskPredictor
         DateTimeOffset now,
         int totalMilestones,
         int unfinishedMilestones,
-        int totalRevisions)
+        int totalRevisions,
+        decimal historicalLateRate = 0m)
     {
         // Không có hạn thì không thể trễ — trả mức nền thấp thay vì báo động giả.
         if (!deadline.HasValue)
@@ -160,6 +187,12 @@ public class DeadlineRiskPredictor : IDeadlineRiskPredictor
             {
                 score += 10m;
             }
+        }
+
+        // Cộng thêm rủi ro từ tỉ lệ trễ hạn lịch sử của họa sĩ (tối đa +15 điểm).
+        if (historicalLateRate > 0m)
+        {
+            score += Math.Min(historicalLateRate * 0.15m, 15m);
         }
 
         return Math.Clamp(Math.Round(score, 2, MidpointRounding.AwayFromZero), 0m, 100m);

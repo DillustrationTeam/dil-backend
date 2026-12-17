@@ -1,5 +1,6 @@
 using System.Globalization;
 using ArtCommission.Application.Common.Interfaces;
+using ArtCommission.Application.Common.Services;
 using ArtCommission.Application.ArtistStudio.DTOs;
 using ArtCommission.Application.Commission.DTOs;
 using ArtCommission.Application.Commission.Interfaces;
@@ -33,11 +34,12 @@ public class CommissionService : ICommissionService
     private readonly ILogger<CommissionService>? _logger;
     private readonly IEmailService? _emailService;
     private readonly IArtworkWatermarkService? _artworkWatermarkService;
+    private readonly ITrustScoreService? _trustScoreService;
 
     public CommissionService(AppDbContext dbContext, IWalletService walletService, IWatermarkService watermarkService,
         IStorageService storageService, IVoucherCheckService voucherCheckService,
         INotificationPublisher? notifications = null, ILogger<CommissionService>? logger = null, IEmailService? emailService = null,
-        IArtworkWatermarkService? artworkWatermarkService = null)
+        IArtworkWatermarkService? artworkWatermarkService = null, ITrustScoreService? trustScoreService = null)
     {
         _dbContext = dbContext;
         _walletService = walletService;
@@ -48,6 +50,7 @@ public class CommissionService : ICommissionService
         _logger = logger;
         _emailService = emailService;
         _artworkWatermarkService = artworkWatermarkService;
+        _trustScoreService = trustScoreService;
     }
 
     private static ulong GenerateNonZeroPayload()
@@ -119,7 +122,14 @@ public class CommissionService : ICommissionService
         if (selectedPackage is null)
             throw new ArgumentException("Gói giá không tồn tại hoặc đã bị thay đổi. Vui lòng chọn lại.");
         await EnsurePackageSlotAvailableAsync(creator.Id, creator.RateCardJson, selectedPackage.Id, asArgumentError: true, cancellationToken);
-        var stages = selectedPackage.Milestones;
+        var stages = selectedPackage.Milestones is { Count: > 0 }
+            ? selectedPackage.Milestones
+            : selectedPackage.Price > 0
+                ? new List<ArtCommission.Application.ArtistStudio.Queries.GetCreatorRateCard.RateCardMilestoneDto>
+                {
+                    new(1, "Hoàn thiện (Final)", selectedPackage.Price, selectedPackage.MaxRevisions)
+                }
+                : selectedPackage.Milestones;
         if (selectedPackage.Price <= 0 || stages is null || stages.Count == 0
             || stages.Any(stage => stage is null || stage.Price <= 0 || stage.MaxRevisions < 0 || stage.MaxRevisions > 20 || string.IsNullOrWhiteSpace(stage.Title))
             || !stages.OrderBy(stage => stage.Sequence).Select(stage => stage.Sequence).SequenceEqual(Enumerable.Range(1, stages.Count))
@@ -1057,6 +1067,19 @@ public class CommissionService : ICommissionService
         return ToDeliverablesDto(manifest);
     }
 
+    public async Task<(Stream Stream, string FileName)> OpenDeliverableStreamAsync(Guid id, string fileId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        var commission = await PartyCommissionAsync(id, userId, cancellationToken);
+        await _dbContext.Entry(commission).Collection(c => c.Milestones).LoadAsync(cancellationToken);
+        var lastMilestone = commission.Milestones.OrderByDescending(m => m.Sequence).FirstOrDefault();
+        var manifest = await LoadStoredManifestAsync(lastMilestone, cancellationToken);
+        var target = manifest.Files.FirstOrDefault(f => string.Equals(f.Id, fileId, StringComparison.Ordinal))
+            ?? throw new KeyNotFoundException("Deliverable file not found.");
+        var stream = await _storageService.OpenPrivateReadAsync(target.StorageKey, cancellationToken)
+            ?? throw new KeyNotFoundException("Deliverable file content is unavailable.");
+        return (stream, target.Name);
+    }
+
     public async Task<DeliverablesManifestDto> DeleteDeliverableFileAsync(Guid id, string fileId, Guid creatorId, CancellationToken cancellationToken = default)
     {
         var commission = await OwnedCommissionAsync(id, creatorId, creator: true, cancellationToken);
@@ -1178,6 +1201,32 @@ public class CommissionService : ICommissionService
 
         commission.EscrowStatus = EscrowStatus.Released;
         commission.UpdatedAt = DateTimeOffset.UtcNow;
+
+        if (_trustScoreService != null)
+        {
+            var creatorUserId = await CreatorUserIdAsync(commission.CreatorId, cancellationToken);
+            if (creatorUserId != Guid.Empty)
+            {
+                await _trustScoreService.AdjustScoreAsync(
+                    creatorUserId,
+                    +3,
+                    "commission_completed",
+                    $"Hoàn thành đơn đặt vẽ: {commission.Title}",
+                    sourceType: "Commission",
+                    sourceId: commission.Id,
+                    triggerAutoEscalation: false,
+                    ct: cancellationToken);
+            }
+            await _trustScoreService.AdjustScoreAsync(
+                clientId,
+                +2,
+                "commission_completed_client",
+                $"Hoàn tất nghiệm thu đơn đặt vẽ: {commission.Title}",
+                sourceType: "Commission",
+                sourceId: commission.Id,
+                triggerAutoEscalation: false,
+                ct: cancellationToken);
+        }
     }
 
     public Task<FinalDownloadDto> GetFinalDownloadUrlAsync(Guid id, Guid userId, CancellationToken cancellationToken = default) =>

@@ -176,7 +176,7 @@ public class CreateAuctionCommandHandler
                 // Tính cả phiên Ended đang chờ settlement; tranh chỉ được niêm yết lại
                 // sau khi settlement hoàn tất hoặc phiên bị hủy.
                 // Phiên Ended chỉ chặn khi còn chờ settlement (có bid / có người thắng).
-                // Phiên Ended mà KHÔNG ai đặt giá thì tranh chưa bán được â€” phải cho niêm yết lại,
+                // Phiên Ended mà KHÔNG ai đặt giá thì tranh chưa bán được — phải cho niêm yết lại,
                 // nếu không tranh bị khoá vĩnh viễn.
                 var hasLiveAuction = await _db.Auctions.AnyAsync(
                     a => a.ArtworkId == request.ArtworkId
