@@ -17,12 +17,12 @@ internal static class DeliverableFileValidator
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".jpg", ".jpeg", ".webp", ".psd", ".psb", ".pdf", ".ai", ".clip", ".zip"
+        ".png", ".jpg", ".jpeg", ".webp", ".psd", ".psb", ".pdf", ".ai", ".clip", ".sai", ".sai2", ".kra", ".procreate", ".blend", ".zip"
     };
 
     private static readonly HashSet<string> AllowedZipInnerExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".jpg", ".jpeg", ".webp", ".psd", ".psb", ".pdf", ".ai", ".clip", ".txt"
+        ".png", ".jpg", ".jpeg", ".webp", ".psd", ".psb", ".pdf", ".ai", ".clip", ".sai", ".sai2", ".kra", ".procreate", ".blend", ".txt"
     };
 
     private static readonly HashSet<string> RasterExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -115,8 +115,16 @@ internal static class DeliverableFileValidator
         ".clip" => h.Length >= 8
             && h[0] == 0x43 && h[1] == 0x53 && h[2] == 0x46 && h[3] == 0x43
             && h[4] == 0x48 && h[5] == 0x55 && h[6] == 0x4E && h[7] == 0x4B, // CSFCHUNK
-        ".zip" => h.Length >= 4 && h[0] == 0x50 && h[1] == 0x4B
+        ".zip" or ".kra" or ".procreate" => h.Length >= 4 && h[0] == 0x50 && h[1] == 0x4B
             && ((h[2] == 0x03 && h[3] == 0x04) || (h[2] == 0x05 && h[3] == 0x06) || (h[2] == 0x07 && h[3] == 0x08)),
+        ".blend" => (h.Length >= 7
+                && h[0] == 0x42 && h[1] == 0x4C && h[2] == 0x45 && h[3] == 0x4E
+                && h[4] == 0x44 && h[5] == 0x45 && h[6] == 0x52) // BLENDER
+            || (h.Length >= 2 && h[0] == 0x1F && h[1] == 0x8B) // GZIP-compressed .blend
+            || (h.Length >= 4 && h[0] == 0x28 && h[1] == 0xB5 && h[2] == 0x2F && h[3] == 0xFD), // Zstd-compressed .blend
+        ".sai" or ".sai2" => h.Length >= 8
+            && !(h[0] == 0x4D && h[1] == 0x5A) // reject PE/MZ executables
+            && !(h[0] == 0x7F && h[1] == 0x45 && h[2] == 0x4C && h[3] == 0x46), // reject ELF executables
         _ => false
     };
 
