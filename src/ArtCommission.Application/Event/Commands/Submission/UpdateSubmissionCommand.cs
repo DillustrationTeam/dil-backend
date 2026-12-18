@@ -162,27 +162,7 @@ public class UpdateSubmissionCommandHandler
             submission.AiScanPassed = !newArtwork.IsAiGenerated && (newArtwork.AiDetectionScore == null || newArtwork.AiDetectionScore < 0.5m);
         }
 
-        // 6. Dọn dẹp tranh cũ nếu tranh cũ là tranh upload từ máy (chỉ phục vụ bài thi này và không có tương tác nào khác)
-        if (oldArtwork != null && oldArtwork.Id != submission.ArtworkId)
-        {
-            var isUsedInOtherSubmissions = await _db.EventSubmissions
-                .AnyAsync(s => s.ArtworkId == oldArtwork.Id && s.Id != submission.Id, cancellationToken);
-
-            var isInCollections = await _db.CollectionArtworks
-                .AnyAsync(c => c.ArtworkId == oldArtwork.Id, cancellationToken);
-
-            var hasFavorites = await _db.ArtworkFavorites
-                .AnyAsync(f => f.ArtworkId == oldArtwork.Id, cancellationToken);
-
-            var hasComments = await _db.ArtworkComments
-                .AnyAsync(c => c.ArtworkId == oldArtwork.Id && !c.IsDeleted, cancellationToken);
-
-            if (!isUsedInOtherSubmissions && !isInCollections && !hasFavorites && !hasComments)
-            {
-                oldArtwork.IsDeleted = true;
-                oldArtwork.UpdatedAt = now;
-            }
-        }
+        // 6. Không xóa mềm oldArtwork vì tác phẩm có thể thuộc bộ sưu tập / portfolio của họa sĩ.
 
         // 7. Cập nhật Tiêu đề và Mô tả nếu có truyền
         if (!string.IsNullOrWhiteSpace(request.Title))

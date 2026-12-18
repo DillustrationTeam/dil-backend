@@ -100,26 +100,7 @@ public class WithdrawSubmissionCommandHandler
             dispute.UpdatedAt = now;
         }
 
-        if (artwork != null)
-        {
-            var isUsedInOtherSubmissions = await _db.EventSubmissions
-                .AnyAsync(s => s.ArtworkId == artwork.Id && s.Id != submission.Id, cancellationToken);
-
-            var isInCollections = await _db.CollectionArtworks
-                .AnyAsync(c => c.ArtworkId == artwork.Id, cancellationToken);
-
-            var hasFavorites = await _db.ArtworkFavorites
-                .AnyAsync(f => f.ArtworkId == artwork.Id, cancellationToken);
-
-            var hasComments = await _db.ArtworkComments
-                .AnyAsync(c => c.ArtworkId == artwork.Id && !c.IsDeleted, cancellationToken);
-
-            if (!isUsedInOtherSubmissions && !isInCollections && !hasFavorites && !hasComments)
-            {
-                artwork.IsDeleted = true;
-                artwork.UpdatedAt = now;
-            }
-        }
+        // Không xóa mềm artwork vì tác phẩm có thể thuộc bộ sưu tập / portfolio của họa sĩ.
 
         // 6. Xóa bài nộp khỏi sự kiện
         _db.EventSubmissions.Remove(submission);
