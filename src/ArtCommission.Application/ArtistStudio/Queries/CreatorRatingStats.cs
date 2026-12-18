@@ -7,8 +7,10 @@ public static class CreatorRatingStats
 {
     public static async Task<Dictionary<Guid, (decimal Average, int Count)>> LoadAsync(IApplicationDbContext db, CancellationToken ct)
     {
-        var direct = await db.CreatorReviews.AsNoTracking().Where(r => !r.IsDeleted)
-            .Select(r => new { CreatorId = r.CreatorProfileId, r.Rating }).ToListAsync(ct);
+        // CreatorProfileId null = đánh giá người bán không có hồ sơ nghệ sĩ → không tính vào điểm hồ sơ.
+        var direct = await db.CreatorReviews.AsNoTracking()
+            .Where(r => !r.IsDeleted && r.CreatorProfileId != null)
+            .Select(r => new { CreatorId = r.CreatorProfileId!.Value, r.Rating }).ToListAsync(ct);
         var commissions = await db.Reviews.AsNoTracking().Where(r => !r.IsDeleted && r.IsVisible && !r.Commission.IsDeleted)
             .Select(r => new { CreatorId = r.Commission.CreatorId, r.Rating }).ToListAsync(ct);
         return direct.Concat(commissions).GroupBy(r => r.CreatorId)

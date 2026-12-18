@@ -1206,7 +1206,7 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<Guid>("CreatorProfileId")
+                    b.Property<Guid?>("CreatorProfileId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<bool>("IsDeleted")
@@ -1216,6 +1216,9 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                         .HasColumnType("int");
 
                     b.Property<Guid>("ReviewerUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("SellerUserId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("Source")
@@ -1228,6 +1231,8 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CreatorProfileId");
+
+                    b.HasIndex("SellerUserId");
 
                     b.HasIndex("AuctionId", "ReviewerUserId")
                         .IsUnique()
@@ -5364,8 +5369,7 @@ namespace ArtCommission.Infrastructure.Persistence.Migrations
                     b.HasOne("ArtCommission.Domain.Entities.ArtistStudio.CreatorProfile", "CreatorProfile")
                         .WithMany()
                         .HasForeignKey("CreatorProfileId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("CreatorProfile");
                 });

@@ -29,6 +29,22 @@ public sealed class EligibleArtworksQueryHandler
         }
 
         var limit = request.Limit <= 0 ? DefaultLimit : Math.Min(request.Limit, MaxLimit);
+
+        // Tranh đã bán xong (phiên Completed) nhưng đơn giao tranh vật lý còn dang dở thì chưa
+        // cho niêm yết lại; Completed mà đã giao xong / không có đơn giao thì chủ mới được bán lại.
+        var artworksWithPendingDelivery = await _db.Set<Domain.Entities.Auction.AuctionDelivery>()
+            .AsNoTracking()
+            .Where(d => !d.IsDeleted
+                        && d.Auction != null
+                        && !d.Auction.IsDeleted
+                        && d.Auction.Status == AuctionStatus.Completed
+                        && (d.Status == DeliveryStatus.AwaitingShipment
+                            || d.Status == DeliveryStatus.InTransit
+                            || d.Status == DeliveryStatus.Disputed))
+            .Select(d => d.Auction!.ArtworkId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
         var query = _db.Artworks.AsNoTracking().Where(artwork => !artwork.IsDeleted
             // Tranh phải đã được kiểm duyệt: tranh Pending/Rejected/Hidden không được lên sàn
             // (Marketplace cũng chặn y như vậy). Trước đây thiếu điều kiện này nên tranh vừa
@@ -39,6 +55,7 @@ public sealed class EligibleArtworksQueryHandler
                     && artwork.CreatorProfile != null
                     && !artwork.CreatorProfile.IsDeleted
                     && artwork.CreatorProfile.UserId == request.UserId))
+            && !artworksWithPendingDelivery.Contains(artwork.Id)
             && !_db.Auctions.Any(auction => auction.ArtworkId == artwork.Id && !auction.IsDeleted
                 && (auction.Status == AuctionStatus.Scheduled
                     || auction.Status == AuctionStatus.Active
@@ -50,8 +67,7 @@ public sealed class EligibleArtworksQueryHandler
                     // bức tranh vật lý chưa giao xong.
                     || auction.Status == AuctionStatus.AwaitingPhysical
                     || auction.Status == AuctionStatus.InTransit
-                    || auction.Status == AuctionStatus.Disputed
-                    || auction.Status == AuctionStatus.Completed)));
+                    || auction.Status == AuctionStatus.Disputed)));
 
         if (!string.IsNullOrWhiteSpace(request.Cursor))
         {

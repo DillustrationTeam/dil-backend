@@ -28,7 +28,8 @@ public sealed record AuctionSellerRatingDto(
     Guid ReviewId,
     Guid AuctionId,
     Guid SellerId,
-    Guid CreatorProfileId,
+    /// <summary>Null khi người bán không có hồ sơ nghệ sĩ (đánh giá gắn theo SellerId).</summary>
+    Guid? CreatorProfileId,
     int Rating,
     string? Comment,
     DateTimeOffset CreatedAt,
@@ -96,13 +97,10 @@ public class RateAuctionSellerCommandHandler
                 ["Chỉ có thể đánh giá người bán sau khi giao dịch đã hoàn tất hoặc khiếu nại đã được xử lý."]);
         }
 
+        // Người bán có thể là chủ tranh bình thường (không có hồ sơ nghệ sĩ): vẫn cho đánh giá,
+        // khi đó CreatorProfileId để null và đánh giá gắn theo SellerUserId.
         var sellerProfile = await _db.CreatorProfiles
             .FirstOrDefaultAsync(p => p.UserId == auction.SellerId && !p.IsDeleted, cancellationToken);
-
-        if (sellerProfile is null)
-        {
-            return (false, null, ["Người bán chưa có hồ sơ nghệ sĩ nên chưa thể đánh giá."]);
-        }
 
         var alreadyRated = await _db.CreatorReviews
             .AnyAsync(r => r.AuctionId == auction.Id
@@ -117,7 +115,8 @@ public class RateAuctionSellerCommandHandler
 
         var review = new CreatorReview
         {
-            CreatorProfileId = sellerProfile.Id,
+            CreatorProfileId = sellerProfile?.Id,
+            SellerUserId = sellerProfile is null ? auction.SellerId : null,
             ReviewerUserId = request.UserId,
             Rating = request.Rating,
             Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim(),
@@ -128,19 +127,40 @@ public class RateAuctionSellerCommandHandler
         _db.CreatorReviews.Add(review);
         await _db.SaveChangesAsync(cancellationToken);
 
-        // Cập nhật điểm trung bình trên hồ sơ nghệ sĩ (marketplace/search đọc RatingAverage).
-        var ratings = await _db.CreatorReviews
-            .Where(r => r.CreatorProfileId == sellerProfile.Id && !r.IsDeleted)
-            .Select(r => r.Rating)
-            .ToListAsync(cancellationToken);
+        decimal ratingAverage;
+        int ratingCount;
+        if (sellerProfile is not null)
+        {
+            // Cập nhật điểm trung bình trên hồ sơ nghệ sĩ (marketplace/search đọc RatingAverage).
+            var ratings = await _db.CreatorReviews
+                .Where(r => r.CreatorProfileId == sellerProfile.Id && !r.IsDeleted)
+                .Select(r => r.Rating)
+                .ToListAsync(cancellationToken);
 
-        sellerProfile.RatingCount = ratings.Count;
-        sellerProfile.RatingAverage = ratings.Count == 0
-            ? 0m
-            : Math.Round((decimal)ratings.Average(), 2);
-        sellerProfile.UpdatedAt = DateTimeOffset.UtcNow;
+            sellerProfile.RatingCount = ratings.Count;
+            sellerProfile.RatingAverage = ratings.Count == 0
+                ? 0m
+                : Math.Round((decimal)ratings.Average(), 2);
+            sellerProfile.UpdatedAt = DateTimeOffset.UtcNow;
 
-        await _db.SaveChangesAsync(cancellationToken);
+            await _db.SaveChangesAsync(cancellationToken);
+
+            ratingAverage = sellerProfile.RatingAverage;
+            ratingCount = sellerProfile.RatingCount;
+        }
+        else
+        {
+            // Người bán không có hồ sơ nghệ sĩ: điểm trung bình tính từ các đánh giá gắn SellerUserId.
+            var ratings = await _db.CreatorReviews
+                .Where(r => r.SellerUserId == auction.SellerId && !r.IsDeleted)
+                .Select(r => r.Rating)
+                .ToListAsync(cancellationToken);
+
+            ratingCount = ratings.Count;
+            ratingAverage = ratings.Count == 0
+                ? 0m
+                : Math.Round((decimal)ratings.Average(), 2);
+        }
 
         _logger.LogInformation(
             "Người mua {BuyerId} đánh giá người bán {SellerId} phiên {AuctionId}: {Rating} sao.",
@@ -152,7 +172,7 @@ public class RateAuctionSellerCommandHandler
                 userId: auction.SellerId,
                 notificationType: NotificationType.AuctionLifecycle,
                 title: "Bạn nhận được đánh giá mới",
-                body: $"Người mua phiên #{auction.Id.ToString()[..8].ToUpperInvariant()} đã đánh giá bạn {request.Rating}/5 sao. Điểm trung bình hiện tại: {sellerProfile.RatingAverage:0.00} ({sellerProfile.RatingCount} đánh giá).",
+                body: $"Người mua phiên #{auction.Id.ToString()[..8].ToUpperInvariant()} đã đánh giá bạn {request.Rating}/5 sao. Điểm trung bình hiện tại: {ratingAverage:0.00} ({ratingCount} đánh giá).",
                 refType: "Auction",
                 refId: auction.Id,
                 cancellationToken: cancellationToken);
@@ -166,11 +186,11 @@ public class RateAuctionSellerCommandHandler
             ReviewId: review.Id,
             AuctionId: auction.Id,
             SellerId: auction.SellerId,
-            CreatorProfileId: sellerProfile.Id,
+            CreatorProfileId: sellerProfile?.Id,
             Rating: review.Rating,
             Comment: review.Comment,
             CreatedAt: review.CreatedAt,
-            SellerRatingAverage: sellerProfile.RatingAverage,
-            SellerRatingCount: sellerProfile.RatingCount), []);
+            SellerRatingAverage: ratingAverage,
+            SellerRatingCount: ratingCount), []);
     }
 }
