@@ -85,7 +85,7 @@ internal static class DevelopmentDemoSeeder
 
         foreach (var c in creatorsData)
         {
-            var user = await EnsureUserAsync(userManager, c.Email, c.FullName, ["Client", "Creator"]);
+            var user = await EnsureUserAsync(userManager, c.Email, c.FullName, ["Client", "Creator"], c.Avatar);
             await EnsureWalletAsync(dbContext, user.Id, 15_000_000m, 0m, cancellationToken);
 
             var profile = await dbContext.CreatorProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id, cancellationToken);
@@ -396,7 +396,8 @@ internal static class DevelopmentDemoSeeder
         UserManager<ApplicationUser> userManager,
         string email,
         string fullName,
-        string[] roles)
+        string[] roles,
+        string? avatarUrl = null)
     {
         var user = await userManager.FindByEmailAsync(email);
         if (user is null)
@@ -408,12 +409,18 @@ internal static class DevelopmentDemoSeeder
                 UserName = email,
                 EmailConfirmed = true,
                 FullName = fullName,
-                IsVerified = true
+                IsVerified = true,
+                AvatarUrl = avatarUrl
             };
 
             var result = await userManager.CreateAsync(user, Password);
             if (!result.Succeeded)
                 throw new InvalidOperationException($"Không thể tạo tài khoản demo '{email}': {string.Join(", ", result.Errors.Select(e => e.Description))}");
+        }
+        else if (string.IsNullOrEmpty(user.AvatarUrl) && !string.IsNullOrEmpty(avatarUrl))
+        {
+            user.AvatarUrl = avatarUrl;
+            await userManager.UpdateAsync(user);
         }
 
         foreach (var role in roles)
