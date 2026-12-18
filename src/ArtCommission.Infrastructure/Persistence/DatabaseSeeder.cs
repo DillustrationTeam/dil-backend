@@ -145,6 +145,7 @@ public static class DatabaseSeeder
             }
         }
 
+        const string clientAvatarUrl = "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=400&q=80";
         var clientEmail = "client.demo@dillustration.local";
         var existingClient = await userManager.FindByEmailAsync(clientEmail);
         if (existingClient == null)
@@ -157,6 +158,7 @@ public static class DatabaseSeeder
                 FullName = "Demo Client",
                 EmailConfirmed = true,
                 IsVerified = true,
+                AvatarUrl = clientAvatarUrl,
                 CreatedAt = DateTimeOffset.UtcNow
             };
 
@@ -165,6 +167,11 @@ public static class DatabaseSeeder
             {
                 await userManager.AddToRoleAsync(client, UserRoleNames.Client);
             }
+        }
+        else if (string.IsNullOrEmpty(existingClient.AvatarUrl))
+        {
+            existingClient.AvatarUrl = clientAvatarUrl;
+            await userManager.UpdateAsync(existingClient);
         }
 
         var quanEmail = "minhquaningenious@gmail.com";
