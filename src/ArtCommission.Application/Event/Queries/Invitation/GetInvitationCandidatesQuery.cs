@@ -188,6 +188,14 @@ public class GetInvitationCandidatesQueryHandler
                 .Select(i => i.SentToCreatorId)
                 .ToListAsync(cancellationToken)).ToHashSet();
 
+        var submittedUserIds = pageUserIds.Count == 0
+            ? new HashSet<Guid>()
+            : (await _db.EventSubmissions
+                .AsNoTracking()
+                .Where(s => s.EventId == request.EventId && pageUserIds.Contains(s.SubmitterId))
+                .Select(s => s.SubmitterId)
+                .ToListAsync(cancellationToken)).ToHashSet();
+
         var items = pagedUsers.Select(u =>
         {
             var userRoleList = rolesByUser.GetValueOrDefault(u.Id) ?? new List<string>();
@@ -197,6 +205,7 @@ public class GetInvitationCandidatesQueryHandler
             var hasCreatorProfile = creatorProfile != null;
             var isAlreadyJury = creatorProfile != null && existingJuryCreatorIds.Contains(creatorProfile.Id);
             var hasPendingInvite = creatorProfile != null && pendingInviteCreatorSet.Contains(creatorProfile.Id);
+            var hasSubmitted = submittedUserIds.Contains(u.Id);
 
             string? ineligibleReason = null;
             if (!hasCreatorRole || !hasCreatorProfile)
@@ -210,6 +219,10 @@ public class GetInvitationCandidatesQueryHandler
             else if (hasPendingInvite)
             {
                 ineligibleReason = "Creator này đang có lời mời chờ phản hồi trong sự kiện.";
+            }
+            else if (hasSubmitted)
+            {
+                ineligibleReason = "Creator này đã nộp bài dự thi trong sự kiện nên không thể được mời làm giám khảo.";
             }
 
             var displayName = !string.IsNullOrWhiteSpace(creatorProfile?.DisplayName)
