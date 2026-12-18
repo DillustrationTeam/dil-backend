@@ -157,17 +157,21 @@ public class GetClientOwnedArtworksQueryHandler
 
             if (commissions.Count > 0)
             {
-                var creatorUserIds = commissions.Select(c => c.CreatorId).Distinct().ToList();
-                var creatorUsers = await _db.Users
+                // Commission.CreatorId là CreatorProfile.Id, không phải AspNetUsers.Id — phải join
+                // qua CreatorProfiles (kèm User) mới ra được tên thật + avatar, nếu không mọi đơn
+                // đều rơi vào fallback "Artist" (xem GetMyCollectionQuery cho pattern tương tự).
+                var creatorProfileIds = commissions.Select(c => c.CreatorId).Distinct().ToList();
+                var creatorProfiles = await _db.CreatorProfiles
                     .AsNoTracking()
-                    .Where(u => creatorUserIds.Contains(u.Id))
-                    .ToDictionaryAsync(u => u.Id, cancellationToken);
+                    .Include(cp => cp.User)
+                    .Where(cp => creatorProfileIds.Contains(cp.Id))
+                    .ToDictionaryAsync(cp => cp.Id, cancellationToken);
 
                 foreach (var c in commissions)
                 {
-                    creatorUsers.TryGetValue(c.CreatorId, out var creatorUser);
-                    var creatorName = creatorUser?.FullName ?? "Artist";
-                    var creatorAvatar = creatorUser?.AvatarUrl;
+                    creatorProfiles.TryGetValue(c.CreatorId, out var creatorProfile);
+                    var creatorName = creatorProfile?.User?.FullName ?? creatorProfile?.DisplayName ?? "Dillustration Artist";
+                    var creatorAvatar = creatorProfile?.User?.AvatarUrl;
 
                     // Lấy milestone hoàn thiện (approved gần nhất hoặc có deliverable)
                     var finalMilestone = c.Milestones
