@@ -668,6 +668,8 @@ public class CommissionService : ICommissionService
             wipStream.Position = 0;
             var wipSha = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(wipStream, cancellationToken)).ToLowerInvariant();
             wipStream.Position = 0;
+            var wipVisualHash = await _artworkWatermarkService.ComputeVisualHashAsync(wipStream, trimBorders: false, cancellationToken);
+            wipStream.Position = 0;
             watermarkedUrl = await _storageService.UploadPublicAsync(wipStream, watermarkedKey, wipResult.ContentType, cancellationToken);
 
             _dbContext.ArtworkWatermarkReceipts.Add(new ArtworkWatermarkReceipt
@@ -676,6 +678,7 @@ public class CommissionService : ICommissionService
                 MilestoneId = milestone.Id,
                 ReceiptToken = wipToken,
                 NumericPayload = (long)wipPayload,
+                VisualHash = wipVisualHash,
                 FileSha256 = wipSha,
                 FileName = Path.GetFileName(watermarkedKey),
                 ViewerUserId = commission.ClientId,

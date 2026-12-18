@@ -178,7 +178,7 @@ public class TraceArtworkForensicQueryHandler :
 
             var visualRows = visualCandidates
                 .Select(r => new { Receipt = r, Dist = BitOperations.PopCount((ulong)r.VisualHash!.Value ^ targetVisual) })
-                .Where(x => x.Dist <= 10)
+                .Where(x => x.Dist <= 6)
                 .OrderBy(x => x.Dist)
                 .ThenByDescending(x => x.Receipt.CreatedAt)
                 .Take(10)

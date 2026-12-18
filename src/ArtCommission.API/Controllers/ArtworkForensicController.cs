@@ -21,7 +21,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 
 namespace ArtCommission.API.Controllers;
@@ -37,6 +39,7 @@ public class ArtworkForensicController : ApiControllerBase
     private readonly IWebHostEnvironment _env;
     private readonly IConfiguration _config;
     private readonly ITrustScoreService _trustScoreService;
+    private readonly IMemoryCache _cache;
 
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,7 +69,8 @@ public class ArtworkForensicController : ApiControllerBase
         IHttpClientFactory httpClientFactory,
         IWebHostEnvironment env,
         IConfiguration config,
-        ITrustScoreService trustScoreService)
+        ITrustScoreService trustScoreService,
+        IMemoryCache cache)
     {
         _watermarkService = watermarkService;
         _db = db;
@@ -75,6 +79,7 @@ public class ArtworkForensicController : ApiControllerBase
         _env = env;
         _config = config;
         _trustScoreService = trustScoreService;
+        _cache = cache;
     }
 
     /// <summary>
@@ -82,6 +87,7 @@ public class ArtworkForensicController : ApiControllerBase
     /// Được gọi bởi Frontend (SCR-12 Viewer) để lấy URL ảnh đã nhúng DWT theo đúng phiên xem và lớp overlay.
     /// </summary>
     [AllowAnonymous]
+    [EnableRateLimiting("forensic-view")]
     [HttpPost("artworks/{id:guid}/view-session")]
     public async Task<IActionResult> CreateViewSession(Guid id, CancellationToken ct)
     {
@@ -162,9 +168,15 @@ public class ArtworkForensicController : ApiControllerBase
     /// Trả về ảnh hiển thị công khai đã giảm độ phân giải (tối đa 1200px) và nhúng DWT payload của phiên xem.
     /// </summary>
     [AllowAnonymous]
+    [EnableRateLimiting("forensic-view")]
     [HttpGet("artworks/{id:guid}/protected-image")]
     public async Task<IActionResult> GetProtectedImage(Guid id, [FromQuery] string? token, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return Unauthorized(new { message = "View session token is required." });
+        }
+
         var artwork = await _db.Artworks
             .AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == id && !a.IsDeleted, ct);
@@ -173,17 +185,27 @@ public class ArtworkForensicController : ApiControllerBase
             return NotFound();
         }
 
-        var receipt = !string.IsNullOrWhiteSpace(token)
-            ? await _db.ArtworkWatermarkReceipts
-                .AsNoTracking()
-                .FirstOrDefaultAsync(r => r.ArtworkId == id && r.ReceiptToken == token.Trim(), ct)
-            : null;
+        var receipt = await _db.ArtworkWatermarkReceipts
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                r => r.ArtworkId == id && r.ReceiptToken == token.Trim() && r.Status == "Active",
+                ct);
+        if (receipt is null)
+        {
+            return Unauthorized(new { message = "Invalid or inactive view session token." });
+        }
 
-        ulong payload = receipt?.NumericPayload is long np && np != 0
+        if (string.Equals(receipt.WatermarkType, "DwtForensic", StringComparison.OrdinalIgnoreCase)
+            && receipt.CreatedAt < DateTimeOffset.UtcNow.AddMinutes(-60))
+        {
+            return Unauthorized(new { message = "View session token has expired." });
+        }
+
+        ulong payload = receipt.NumericPayload is long np && np != 0
             ? (ulong)np
             : BitConverter.ToUInt64(id.ToByteArray(), 0);
         if (payload == 0) payload = 0x44494C5F50524F54UL;
-        var receiptToken = receipt?.ReceiptToken ?? $"ART-{id.ToString("N")[..8].ToUpperInvariant()}";
+        var receiptToken = receipt.ReceiptToken;
 
         var candidates = new (string? Url, bool AlreadyReduced)[]
         {
@@ -234,11 +256,10 @@ public class ArtworkForensicController : ApiControllerBase
             }
             catch
             {
-                sourceStream.Position = 0;
-                using var ms = new MemoryStream();
-                await sourceStream.CopyToAsync(ms, ct);
-                Response.Headers.CacheControl = "private, no-store";
-                return File(ms.ToArray(), GuessContentType(resolvedUrl));
+                return StatusCode(StatusCodes.Status500InternalServerError, new
+                {
+                    message = "Failed to generate protected artwork image."
+                });
             }
         }
     }
@@ -416,18 +437,39 @@ public class ArtworkForensicController : ApiControllerBase
             }
         }
 
-        // Bổ sung / cập nhật VisualHash cho các biên lai DwtPublish
+        // Bổ sung / cập nhật VisualHash cho các biên lai DwtPublish và DwtCommissionWip
         var missingVisualReceipts = await _db.ArtworkWatermarkReceipts
             .Include(r => r.Artwork)
-            .Where(r => r.WatermarkType == "DwtPublish"
-                && (refreshVisualHashes || r.VisualHash == null)
-                && r.Artwork != null
-                && !r.Artwork.IsDeleted)
+            .Where(r => (r.WatermarkType == "DwtPublish" || r.WatermarkType == "DwtCommissionWip")
+                && (refreshVisualHashes || r.VisualHash == null))
             .ToListAsync(ct);
+
+        var milestoneIdsForWip = missingVisualReceipts
+            .Where(r => r.WatermarkType == "DwtCommissionWip" && r.MilestoneId.HasValue)
+            .Select(r => r.MilestoneId!.Value)
+            .Distinct()
+            .ToList();
+
+        var milestoneWipUrls = milestoneIdsForWip.Count > 0
+            ? await _db.Milestones
+                .AsNoTracking()
+                .Where(m => milestoneIdsForWip.Contains(m.Id))
+                .ToDictionaryAsync(m => m.Id, m => !string.IsNullOrWhiteSpace(m.WatermarkedUrl) ? m.WatermarkedUrl : m.WipPreviewUrl, ct)
+            : new Dictionary<Guid, string?>();
 
         foreach (var rec in missingVisualReceipts)
         {
-            var srcUrl = !string.IsNullOrWhiteSpace(rec.Artwork!.WatermarkedUrl) ? rec.Artwork.WatermarkedUrl : rec.Artwork.ImageUrl;
+            string? srcUrl = null;
+            if (rec.WatermarkType == "DwtPublish" && rec.Artwork != null && !rec.Artwork.IsDeleted)
+            {
+                srcUrl = !string.IsNullOrWhiteSpace(rec.Artwork.WatermarkedUrl) ? rec.Artwork.WatermarkedUrl : rec.Artwork.ImageUrl;
+            }
+            else if (rec.WatermarkType == "DwtCommissionWip" && rec.MilestoneId.HasValue)
+            {
+                milestoneWipUrls.TryGetValue(rec.MilestoneId.Value, out srcUrl);
+            }
+
+            if (string.IsNullOrWhiteSpace(srcUrl)) continue;
             try
             {
                 await using var s = await LoadSourceImageStreamAsync(srcUrl, ct);
@@ -546,15 +588,17 @@ public class ArtworkForensicController : ApiControllerBase
                     if (!extractedPayload.HasValue && ImageExtensions.Contains(innerExt))
                     {
                         entryMem.Position = 0;
-                        var innerDwt = await _watermarkService.ExtractInvisibleWatermarkAsync(entryMem, ct);
-                        if (innerDwt.HasValue && innerDwt.Value != 0)
+                        var innerCandidates = await _watermarkService.ExtractInvisibleWatermarkCandidatesAsync(entryMem, ct);
+                        foreach (var innerDwt in innerCandidates)
                         {
-                            extractedPayload = innerDwt;
-                            var dwtMatches = await Mediator.Send(new TraceArtworkForensicQuery(null, (long)innerDwt.Value, null, AllowFuzzyDwtMatch: true), ct);
+                            extractedPayload ??= innerDwt;
+                            var dwtMatches = await Mediator.Send(new TraceArtworkForensicQuery(null, (long)innerDwt, null, AllowFuzzyDwtMatch: true), ct);
                             if (dwtMatches.Count > 0)
                             {
+                                extractedPayload = innerDwt;
                                 allMatches.AddRange(dwtMatches);
                                 if (!methods.Contains("ZipInnerDWT")) methods.Add("ZipInnerDWT");
+                                break;
                             }
                         }
                     }
@@ -570,14 +614,20 @@ public class ArtworkForensicController : ApiControllerBase
             try
             {
                 buffered.Position = 0;
-                extractedPayload = await _watermarkService.ExtractInvisibleWatermarkAsync(buffered, ct);
-                if (extractedPayload.HasValue && extractedPayload.Value != 0)
+                var dwtCandidates = await _watermarkService.ExtractInvisibleWatermarkCandidatesAsync(buffered, ct);
+                if (dwtCandidates.Count > 0)
                 {
-                    var dwtMatches = await Mediator.Send(new TraceArtworkForensicQuery(null, (long)extractedPayload.Value, null, AllowFuzzyDwtMatch: true), ct);
-                    if (dwtMatches.Count > 0)
+                    extractedPayload = dwtCandidates[0];
+                    foreach (var cand in dwtCandidates)
                     {
-                        allMatches.AddRange(dwtMatches);
-                        methods.Add("DWT");
+                        var dwtMatches = await Mediator.Send(new TraceArtworkForensicQuery(null, (long)cand, null, AllowFuzzyDwtMatch: true), ct);
+                        if (dwtMatches.Count > 0)
+                        {
+                            extractedPayload = cand;
+                            allMatches.AddRange(dwtMatches);
+                            methods.Add("DWT");
+                            break;
+                        }
                     }
                 }
 
@@ -608,6 +658,18 @@ public class ArtworkForensicController : ApiControllerBase
                                 methods.Add("VisualHash (Screenshot)");
                                 break;
                             }
+                        }
+                    }
+
+                    // Tầng 3: So khớp đặc trưng điểm cục bộ ORB + RANSAC (bất biến chụp nghiêng qua điện thoại, cắt xén & vẽ đè)
+                    if (allMatches.Count == 0)
+                    {
+                        buffered.Position = 0;
+                        var orbMatches = await FindOrbFeatureMatchesAsync(buffered, ct);
+                        if (orbMatches.Count > 0)
+                        {
+                            allMatches.AddRange(orbMatches);
+                            methods.Add("ORB Keypoint Match");
                         }
                     }
                 }
@@ -643,9 +705,11 @@ public class ArtworkForensicController : ApiControllerBase
             });
         }
 
-        var matchMessage = methods.Contains("VisualHash (Screenshot)")
-            ? "Khớp theo hình ảnh sau khi cắt bỏ viền tối xung quanh. Cách này xác định tác phẩm gốc; muốn truy vết đúng tài khoản người xem theo phiên, cần file ảnh tải từ hệ thống hoặc đọc mã chữ chìm trên ảnh chụp."
-            : null;
+        var matchMessage = methods.Contains("ORB Keypoint Match")
+            ? "Khớp theo đặc trưng điểm cục bộ ORB + RANSAC (chịu được chụp nghiêng qua màn hình, cắt xén hoặc vẽ đè). Kết quả xác định tác phẩm gốc và các biên lai liên quan."
+            : methods.Contains("VisualHash (Screenshot)")
+                ? "Khớp theo hình ảnh sau khi cắt bỏ viền tối xung quanh. Cách này xác định tác phẩm gốc; muốn truy vết đúng tài khoản người xem theo phiên, cần file ảnh tải từ hệ thống hoặc đọc mã chữ chìm trên ảnh chụp."
+                : null;
 
         return OkEnvelope(new
         {
@@ -940,6 +1004,174 @@ public class ArtworkForensicController : ApiControllerBase
             lockoutEnd = user.LockoutEnd,
             logs
         });
+    }
+
+    private async Task<List<ArtworkForensicTraceDto>> FindOrbFeatureMatchesAsync(Stream imageStream, CancellationToken ct)
+    {
+        var queryProfile = await _watermarkService.ExtractOrbProfileAsync(imageStream, ct);
+        if (queryProfile is null)
+            return new List<ArtworkForensicTraceDto>();
+
+        Guid? bestArtworkId = null;
+        Guid? bestCommissionId = null;
+        string? bestTitle = null;
+        string? bestCreatorName = null;
+        int bestInliers = 0;
+        int bestGoodMatches = 0;
+
+        var artworks = await _db.Artworks
+            .AsNoTracking()
+            .Include(a => a.CreatorProfile)
+            .Where(a => !a.IsDeleted && a.ModerationStatus == "Approved" && !a.Title.StartsWith("[DEMO]"))
+            .OrderByDescending(a => a.CreatedAt)
+            .Take(60)
+            .Select(a => new
+            {
+                a.Id,
+                a.Title,
+                CreatorName = a.CreatorProfile != null ? a.CreatorProfile.DisplayName : "Creator",
+                Url = !string.IsNullOrWhiteSpace(a.WatermarkedUrl) ? a.WatermarkedUrl : a.ImageUrl
+            })
+            .ToListAsync(ct);
+
+        foreach (var art in artworks)
+        {
+            if (string.IsNullOrWhiteSpace(art.Url)) continue;
+            var cacheKey = $"forensic:orb:art:{art.Id}";
+            if (!_cache.TryGetValue(cacheKey, out OrbFeatureProfile? candidate))
+            {
+                try
+                {
+                    await using var s = await LoadSourceImageStreamAsync(art.Url, ct);
+                    if (s is not null)
+                    {
+                        candidate = await _watermarkService.ExtractOrbProfileAsync(s, ct);
+                    }
+                }
+                catch
+                {
+                    candidate = null;
+                }
+                _cache.Set(cacheKey, candidate, TimeSpan.FromMinutes(30));
+            }
+
+            if (candidate is null) continue;
+            var (isMatch, inliers, goodMatches) = _watermarkService.MatchOrbProfiles(queryProfile, candidate);
+            if (isMatch && (inliers > bestInliers || (inliers == bestInliers && goodMatches > bestGoodMatches)))
+            {
+                bestInliers = inliers;
+                bestGoodMatches = goodMatches;
+                bestArtworkId = art.Id;
+                bestCommissionId = null;
+                bestTitle = art.Title;
+                bestCreatorName = art.CreatorName;
+            }
+        }
+
+        var milestones = await _db.Milestones
+            .AsNoTracking()
+            .Include(m => m.Commission)
+            .Where(m => !m.IsDeleted && m.Commission != null && (!string.IsNullOrWhiteSpace(m.WatermarkedUrl) || !string.IsNullOrWhiteSpace(m.WipPreviewUrl)))
+            .OrderByDescending(m => m.UpdatedAt ?? m.CreatedAt)
+            .Take(40)
+            .Select(m => new
+            {
+                m.Id,
+                m.CommissionId,
+                Title = m.Commission!.Title,
+                CreatorName = "Creator",
+                Url = !string.IsNullOrWhiteSpace(m.WatermarkedUrl) ? m.WatermarkedUrl : m.WipPreviewUrl
+            })
+            .ToListAsync(ct);
+
+        foreach (var ms in milestones)
+        {
+            if (string.IsNullOrWhiteSpace(ms.Url)) continue;
+            var cacheKey = $"forensic:orb:ms:{ms.Id}";
+            if (!_cache.TryGetValue(cacheKey, out OrbFeatureProfile? candidate))
+            {
+                try
+                {
+                    await using var s = await LoadSourceImageStreamAsync(ms.Url, ct);
+                    if (s is not null)
+                    {
+                        candidate = await _watermarkService.ExtractOrbProfileAsync(s, ct);
+                    }
+                }
+                catch
+                {
+                    candidate = null;
+                }
+                _cache.Set(cacheKey, candidate, TimeSpan.FromMinutes(30));
+            }
+
+            if (candidate is null) continue;
+            var (isMatch, inliers, goodMatches) = _watermarkService.MatchOrbProfiles(queryProfile, candidate);
+            if (isMatch && (inliers > bestInliers || (inliers == bestInliers && goodMatches > bestGoodMatches)))
+            {
+                bestInliers = inliers;
+                bestGoodMatches = goodMatches;
+                bestArtworkId = null;
+                bestCommissionId = ms.CommissionId;
+                bestTitle = ms.Title;
+                bestCreatorName = ms.CreatorName;
+            }
+        }
+
+        if (bestArtworkId.HasValue)
+        {
+            var matches = await Mediator.Send(new TraceArtworkForensicQuery(null, null, bestArtworkId.Value), ct);
+            if (matches.Count > 0) return matches;
+
+            return new List<ArtworkForensicTraceDto>
+            {
+                new(
+                    Guid.Empty,
+                    $"ART-{bestArtworkId.Value.ToString("N")[..8].ToUpperInvariant()}",
+                    null,
+                    bestArtworkId.Value,
+                    bestTitle ?? "Tác phẩm",
+                    bestCreatorName ?? "Creator",
+                    null,
+                    null,
+                    null,
+                    "orb-keypoint-match",
+                    null,
+                    DateTimeOffset.UtcNow,
+                    "Active",
+                    WatermarkType: $"ORB Keypoint (inliers={bestInliers})"
+                )
+            };
+        }
+
+        if (bestCommissionId.HasValue)
+        {
+            var matches = await Mediator.Send(new TraceArtworkForensicQuery(null, null, null, bestCommissionId.Value), ct);
+            if (matches.Count > 0) return matches;
+
+            return new List<ArtworkForensicTraceDto>
+            {
+                new(
+                    Guid.Empty,
+                    $"WIP-{bestCommissionId.Value.ToString("N")[..8].ToUpperInvariant()}",
+                    null,
+                    null,
+                    bestTitle ?? "Commission WIP",
+                    bestCreatorName ?? "Creator",
+                    null,
+                    null,
+                    null,
+                    "orb-keypoint-match",
+                    null,
+                    DateTimeOffset.UtcNow,
+                    "Active",
+                    CommissionId: bestCommissionId.Value,
+                    WatermarkType: $"ORB Keypoint (inliers={bestInliers})"
+                )
+            };
+        }
+
+        return new List<ArtworkForensicTraceDto>();
     }
 
     private Task<Stream?> LoadSourceImageStreamAsync(string sourceUrl, CancellationToken ct) =>
