@@ -223,6 +223,8 @@ public class CreatorReviewConfiguration : IEntityTypeConfiguration<CreatorReview
         builder.HasIndex(x => new { x.AuctionId, x.ReviewerUserId })
             .IsUnique()
             .HasFilter("[AuctionId] IS NOT NULL AND [IsDeleted] = 0");
+        // Đánh giá người bán không có hồ sơ nghệ sĩ: CreatorProfileId null, gắn theo SellerUserId.
+        builder.HasIndex(x => x.SellerUserId);
         builder.HasOne(x => x.CreatorProfile)
             .WithMany()
             .HasForeignKey(x => x.CreatorProfileId)

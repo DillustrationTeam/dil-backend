@@ -178,6 +178,10 @@ public class CreateAuctionCommandHandler
                 // Phiên Ended chỉ chặn khi còn chờ settlement (có bid / có người thắng).
                 // Phiên Ended mà KHÔNG ai đặt giá thì tranh chưa bán được — phải cho niêm yết lại,
                 // nếu không tranh bị khoá vĩnh viễn.
+                // Phiên đã Completed (ký quỹ đóng, quyền sở hữu đã sang chủ mới) KHÔNG còn chặn
+                // bán lại — chủ mới được mở phiên mới cho tranh của mình. Chỉ chặn khi phiên
+                // Completed đó vẫn còn đơn giao tranh vật lý chưa xong (trường hợp người thắng đã
+                // nhận bản điện tử sớm nhưng hàng thật còn đang trên đường).
                 var hasLiveAuction = await _db.Auctions.AnyAsync(
                     a => a.ArtworkId == request.ArtworkId
                          && !a.IsDeleted
@@ -185,13 +189,25 @@ public class CreateAuctionCommandHandler
                              || a.Status == AuctionStatus.Active
                              || (a.Status == AuctionStatus.Ended
                                  && (a.BidCount > 0 || a.WinnerId != null))
-                             // Trạng thái sau chốt: ký quỹ chưa đóng, hàng có thể đang giao,
-                             // quyền sở hữu đã sang người thắng ⇒ tranh CHƯA được niêm yết lại.
                              || a.Status == AuctionStatus.AwaitingPhysical
                              || a.Status == AuctionStatus.InTransit
-                             || a.Status == AuctionStatus.Disputed
-                             || a.Status == AuctionStatus.Completed),
+                             || a.Status == AuctionStatus.Disputed),
                     cancellationToken);
+
+                if (!hasLiveAuction)
+                {
+                    hasLiveAuction = await _db.Set<Domain.Entities.Auction.AuctionDelivery>()
+                        .AnyAsync(
+                            d => !d.IsDeleted
+                                 && d.Auction != null
+                                 && !d.Auction.IsDeleted
+                                 && d.Auction.ArtworkId == request.ArtworkId
+                                 && d.Auction.Status == AuctionStatus.Completed
+                                 && (d.Status == DeliveryStatus.AwaitingShipment
+                                     || d.Status == DeliveryStatus.InTransit
+                                     || d.Status == DeliveryStatus.Disputed),
+                            cancellationToken);
+                }
 
                 if (hasLiveAuction)
                 {

@@ -49,7 +49,15 @@ public class CommissionService : BaseEntity
 
 public class CreatorReview : BaseEntity
 {
-    public Guid CreatorProfileId { get; set; }
+    /// <summary>
+    /// Hồ sơ nghệ sĩ được đánh giá. Null khi đánh giá một người bán đấu giá không phải họa sĩ
+    /// (chủ tranh bình thường bán lại tranh) — khi đó đánh giá gắn với <see cref="SellerUserId"/>.
+    /// </summary>
+    public Guid? CreatorProfileId { get; set; }
+
+    /// <summary>Người bán được đánh giá khi họ không có hồ sơ nghệ sĩ (null nếu đánh giá theo hồ sơ).</summary>
+    public Guid? SellerUserId { get; set; }
+
     public Guid ReviewerUserId { get; set; }
     public int Rating { get; set; }
     public string? Comment { get; set; }
