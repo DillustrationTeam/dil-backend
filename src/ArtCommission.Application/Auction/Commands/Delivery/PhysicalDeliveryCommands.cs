@@ -55,6 +55,12 @@ public class RequestPhysicalDeliveryCommandHandler
         {
             return (false, null, ["Số điện thoại người nhận không được để trống."]);
         }
+        var recipientPhone = NormalizeVietnamesePhone(request.RecipientPhone);
+        if (recipientPhone is null)
+        {
+            return (false, null,
+                ["Số điện thoại người nhận không hợp lệ. Nhập số di động 10 số (VD 0912345678) hoặc số cố định 11 số (02...)."]);
+        }
         if (string.IsNullOrWhiteSpace(request.ShippingAddress))
         {
             return (false, null, ["Địa chỉ nhận hàng không được để trống."]);
@@ -122,7 +128,7 @@ public class RequestPhysicalDeliveryCommandHandler
                 AuctionId = auction.Id,
                 RecipientId = request.UserId,
                 RecipientName = request.RecipientName.Trim(),
-                RecipientPhone = request.RecipientPhone.Trim(),
+                RecipientPhone = recipientPhone,
                 ShippingAddress = request.ShippingAddress.Trim(),
                 NoteToSeller = request.NoteToSeller?.Trim(),
                 Status = DeliveryStatus.AwaitingShipment
@@ -132,7 +138,7 @@ public class RequestPhysicalDeliveryCommandHandler
         else
         {
             delivery.RecipientName = request.RecipientName.Trim();
-            delivery.RecipientPhone = request.RecipientPhone.Trim();
+            delivery.RecipientPhone = recipientPhone;
             delivery.ShippingAddress = request.ShippingAddress.Trim();
             delivery.NoteToSeller = request.NoteToSeller?.Trim();
             delivery.Status = DeliveryStatus.AwaitingShipment;
@@ -167,6 +173,33 @@ public class RequestPhysicalDeliveryCommandHandler
         }
 
         return (true, AuctionMapper.ToDeliveryDto(delivery), []);
+    }
+
+    /// <summary>
+    /// Chuẩn hoá + kiểm tra số điện thoại Việt Nam: bỏ khoảng trắng/dấu chấm/gạch, đổi +84 hoặc
+    /// 84 đầu về 0. Hợp lệ: di động 10 số (03/05/07/08/09) hoặc cố định 11 số (02...).
+    /// Trả null nếu không hợp lệ.
+    /// </summary>
+    private static string? NormalizeVietnamesePhone(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var digits = new string(raw.Where(c => char.IsDigit(c) || c == '+').ToArray());
+        if (digits.StartsWith("+84", StringComparison.Ordinal))
+        {
+            digits = "0" + digits[3..];
+        }
+        else if (digits.StartsWith("84", StringComparison.Ordinal) && digits.Length == 11)
+        {
+            digits = "0" + digits[2..];
+        }
+
+        return System.Text.RegularExpressions.Regex.IsMatch(digits, @"^0(?:[35789]\d{8}|2\d{9})$")
+            ? digits
+            : null;
     }
 }
 
