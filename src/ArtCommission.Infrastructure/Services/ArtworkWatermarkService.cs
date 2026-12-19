@@ -9,9 +9,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using ArtCommission.Application.Common.Interfaces;
 using Microsoft.Extensions.Logging;
+using OpenCvSharp;
 using SixLabors.Fonts;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Drawing.Processing;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Png.Chunks;
+using SixLabors.ImageSharp.Metadata.Profiles.Xmp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -25,9 +29,11 @@ namespace ArtCommission.Infrastructure.Services;
 public class ArtworkWatermarkService : IArtworkWatermarkService
 {
     private readonly ILogger<ArtworkWatermarkService> _logger;
+    private readonly IC2paProvenanceService? _c2paProvenance;
     private const int PayloadBits = 64;
-    private const float EmbeddingStrength = 14.0f; // Cường độ nhúng dải trung tần (Macro Haar 8x8)
-    private const int QuadrantSize = 4; // Mỗi block DWT gồm 4 góc phần tư 4x4 (tổng 8x8 px)
+    private const float EmbeddingStrength = 16.0f; // Cường độ nhúng dải trung tần trên Luminance
+    private const int QuadrantSize = 6; // Mỗi patch DWT 12x12 px (lớn hơn block 8x8 DCT của JPEG)
+    private const int LegacyQuadrantSize = 4; // Tương thích ngược DWT kênh Blue cũ (8x8 px)
 
     private static readonly HashSet<string> RasterExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -35,21 +41,25 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
     };
     private const long MaxZipRasterProcessBytes = 80L * 1024 * 1024;
 
-    public ArtworkWatermarkService(ILogger<ArtworkWatermarkService> logger)
+    public ArtworkWatermarkService(
+        ILogger<ArtworkWatermarkService> logger,
+        IC2paProvenanceService? c2paProvenance = null)
     {
         _logger = logger;
+        _c2paProvenance = c2paProvenance;
     }
 
     public async Task<WatermarkResult> EmbedInvisibleWatermarkAsync(
         Stream sourceImageStream,
         ulong payload,
         string receiptToken,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceImageStream.Position = 0;
         using var image = await Image.LoadAsync<Rgba32>(sourceImageStream, ct);
         ApplyDwtPayload(image, payload);
-        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "DWT Watermark", ct);
+        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "DWT Watermark", ct, provenance);
     }
 
     public async Task<WatermarkResult> CreateReducedMarketplacePreviewAsync(
@@ -57,7 +67,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         int maxDimension = 1200,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceImageStream.Position = 0;
         using var image = await Image.LoadAsync<Rgba32>(sourceImageStream, ct);
@@ -67,7 +78,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         {
             image.Mutate(x => x.Resize(new ResizeOptions
             {
-                Size = new Size(maxDimension, maxDimension),
+                Size = new SixLabors.ImageSharp.Size(maxDimension, maxDimension),
                 Mode = ResizeMode.Max
             }));
         }
@@ -78,13 +89,13 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             int targetH = Math.Max(480, (int)Math.Round(image.Height * 0.75));
             image.Mutate(x => x.Resize(new ResizeOptions
             {
-                Size = new Size(targetW, targetH),
+                Size = new SixLabors.ImageSharp.Size(targetW, targetH),
                 Mode = ResizeMode.Max
             }));
         }
 
         ApplyDwtPayload(image, payload);
-        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "Marketplace Reduced Preview", ct);
+        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "Marketplace Reduced Preview", ct, provenance);
     }
 
     public async Task<DeliverableWatermarkOutput> ProcessDeliverableWatermarkAsync(
@@ -94,13 +105,14 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         if (RasterExtensions.Contains(ext))
         {
             sourceStream.Position = 0;
-            var result = await EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct);
+            var result = await EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct, provenance);
             var outName = result.ContentType == "image/gif"
                 ? Path.ChangeExtension(fileName, ".gif")
                 : Path.ChangeExtension(fileName, ".png");
@@ -118,7 +130,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
         if (ext == ".zip")
         {
-            return await ProcessZipDeliverableAsync(sourceStream, fileName, payload, receiptToken, receiptSummaryText, ct);
+            return await ProcessZipDeliverableAsync(sourceStream, fileName, payload, receiptToken, receiptSummaryText, ct, provenance);
         }
 
         // File kỹ thuật số có layer/vector (.psd, .psb, .clip, .ai, .pdf): giữ nguyên nhị phân để không hỏng layer, ghi dấu SHA-256 truy vết
@@ -143,7 +155,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct)
+        CancellationToken ct,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceStream.Position = 0;
         var tempOutPath = Path.Combine(Path.GetTempPath(), $"dil-wm-zip-{Guid.NewGuid():N}.zip");
@@ -181,7 +194,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
                         try
                         {
-                            var wm = await EmbedInvisibleWatermarkAsync(buffered, payload, receiptToken, ct);
+                            var wm = await EmbedInvisibleWatermarkAsync(buffered, payload, receiptToken, ct, provenance);
                             await using var wmStream = wm.ProcessedStream;
                             wmStream.Position = 0;
                             var entrySha = await ComputeSha256HexAsync(wmStream, ct);
@@ -296,6 +309,41 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private static List<(int StartX, int StartY)> GetBitPatchOrigins(int row, int col, int blockW, int blockH, int patchSpan, int width, int height)
+    {
+        var origins = new List<(int StartX, int StartY)>(3);
+        int cellX = col * blockW;
+        int cellY = row * blockH;
+
+        if (blockW >= patchSpan * 3 + 6 && blockH >= patchSpan * 3 + 6)
+        {
+            var fractions = new (float Fx, float Fy)[] { (0.25f, 0.25f), (0.50f, 0.50f), (0.75f, 0.75f) };
+            foreach (var (fx, fy) in fractions)
+            {
+                int sx = cellX + Math.Clamp((int)(blockW * fx) - patchSpan / 2, 0, Math.Max(0, blockW - patchSpan));
+                int sy = cellY + Math.Clamp((int)(blockH * fy) - patchSpan / 2, 0, Math.Max(0, blockH - patchSpan));
+                if (sx + patchSpan <= width && sy + patchSpan <= height)
+                {
+                    origins.Add((sx, sy));
+                }
+            }
+        }
+        else
+        {
+            int sx = cellX + Math.Max(0, (blockW - patchSpan) / 2);
+            int sy = cellY + Math.Max(0, (blockH - patchSpan) / 2);
+            if (sx + patchSpan <= width && sy + patchSpan <= height)
+            {
+                origins.Add((sx, sy));
+            }
+        }
+
+        return origins;
+    }
+
+    private static float PixelLuminance(Rgba32 p) =>
+        0.299f * p.R + 0.587f * p.G + 0.114f * p.B;
+
     private void ApplyDwtPayload(Image<Rgba32> image, ulong payload)
     {
         int width = image.Width;
@@ -310,6 +358,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         int blockW = width / 8;
         int blockH = height / 8;
         int patchSpan = QuadrantSize * 2;
+        int count = QuadrantSize * QuadrantSize;
 
         image.ProcessPixelRows(accessor =>
         {
@@ -317,57 +366,59 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             {
                 int row = bitIndex / 8;
                 int col = bitIndex % 8;
-
-                int startX = col * blockW + Math.Max(0, (blockW - patchSpan) / 2);
-                int startY = row * blockH + Math.Max(0, (blockH - patchSpan) / 2);
-
-                if (startX + patchSpan > width || startY + patchSpan > height)
-                    continue;
-
-                float sumB = 0;
-                float sumC = 0;
-                int count = QuadrantSize * QuadrantSize;
-
-                for (int dy = 0; dy < QuadrantSize; dy++)
-                {
-                    var rowTop = accessor.GetRowSpan(startY + dy);
-                    var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
-                    for (int dx = 0; dx < QuadrantSize; dx++)
-                    {
-                        sumB += rowTop[startX + QuadrantSize + dx].B;
-                        sumC += rowBot[startX + dx].B;
-                    }
-                }
-
-                float avgB = sumB / count;
-                float avgC = sumC / count;
-                float diff = avgB - avgC; // Tương đương (lh - hl) trên macro-pixel 2x2
-
                 bool bit = ((payload >> bitIndex) & 1UL) == 1UL;
-                float delta = 0;
-                if (bit && diff < EmbeddingStrength)
-                {
-                    delta = (EmbeddingStrength - diff) / 2.0f;
-                }
-                else if (!bit && -diff < EmbeddingStrength)
-                {
-                    delta = -(EmbeddingStrength + diff) / 2.0f;
-                }
 
-                if (Math.Abs(delta) < 0.01f)
-                    continue;
-
-                for (int dy = 0; dy < QuadrantSize; dy++)
+                var origins = GetBitPatchOrigins(row, col, blockW, blockH, patchSpan, width, height);
+                foreach (var (startX, startY) in origins)
                 {
-                    var rowTop = accessor.GetRowSpan(startY + dy);
-                    var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
-                    for (int dx = 0; dx < QuadrantSize; dx++)
+                    float sumB = 0;
+                    float sumC = 0;
+
+                    for (int dy = 0; dy < QuadrantSize; dy++)
                     {
-                        ref var pxB = ref rowTop[startX + QuadrantSize + dx];
-                        pxB.B = (byte)Math.Clamp((int)Math.Round(pxB.B + delta), 0, 255);
+                        var rowTop = accessor.GetRowSpan(startY + dy);
+                        var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
+                        for (int dx = 0; dx < QuadrantSize; dx++)
+                        {
+                            sumB += PixelLuminance(rowTop[startX + QuadrantSize + dx]);
+                            sumC += PixelLuminance(rowBot[startX + dx]);
+                        }
+                    }
 
-                        ref var pxC = ref rowBot[startX + dx];
-                        pxC.B = (byte)Math.Clamp((int)Math.Round(pxC.B - delta), 0, 255);
+                    float avgB = sumB / count;
+                    float avgC = sumC / count;
+                    float diff = avgB - avgC;
+
+                    float delta = 0;
+                    if (bit && diff < EmbeddingStrength)
+                    {
+                        delta = (EmbeddingStrength - diff) / 2.0f;
+                    }
+                    else if (!bit && -diff < EmbeddingStrength)
+                    {
+                        delta = -(EmbeddingStrength + diff) / 2.0f;
+                    }
+
+                    if (Math.Abs(delta) < 0.01f)
+                        continue;
+
+                    int dInt = (int)Math.Round(delta);
+                    for (int dy = 0; dy < QuadrantSize; dy++)
+                    {
+                        var rowTop = accessor.GetRowSpan(startY + dy);
+                        var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
+                        for (int dx = 0; dx < QuadrantSize; dx++)
+                        {
+                            ref var pxB = ref rowTop[startX + QuadrantSize + dx];
+                            pxB.R = (byte)Math.Clamp(pxB.R + dInt, 0, 255);
+                            pxB.G = (byte)Math.Clamp(pxB.G + dInt, 0, 255);
+                            pxB.B = (byte)Math.Clamp(pxB.B + dInt, 0, 255);
+
+                            ref var pxC = ref rowBot[startX + dx];
+                            pxC.R = (byte)Math.Clamp(pxC.R - dInt, 0, 255);
+                            pxC.G = (byte)Math.Clamp(pxC.G - dInt, 0, 255);
+                            pxC.B = (byte)Math.Clamp(pxC.B - dInt, 0, 255);
+                        }
                     }
                 }
             }
@@ -379,7 +430,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string tag,
-        CancellationToken ct)
+        CancellationToken ct,
+        ArtworkProvenanceInfo? provenance = null)
     {
         var outputStream = new MemoryStream();
         if (image.Frames.Count > 1)
@@ -390,11 +442,70 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             return new WatermarkResult(outputStream, "image/gif", (long)payload, receiptToken);
         }
 
+        ApplyOwnershipMetadata(image, payload, receiptToken, provenance);
+
         await image.SaveAsPngAsync(outputStream, ct);
+
+        if (_c2paProvenance is not null)
+        {
+            var rawPng = outputStream.ToArray();
+            var signedPng = await _c2paProvenance.TrySignWithC2paAsync(rawPng, ".png", provenance, payload, receiptToken, ct);
+            if (!ReferenceEquals(signedPng, rawPng))
+            {
+                await outputStream.DisposeAsync();
+                outputStream = new MemoryStream(signedPng);
+            }
+        }
+
         outputStream.Position = 0;
 
         _logger.LogInformation("Nhúng {Tag} PNG Token {ReceiptToken}, Payload: {Payload:X}", tag, receiptToken, payload);
         return new WatermarkResult(outputStream, "image/png", (long)payload, receiptToken);
+    }
+
+    private void ApplyOwnershipMetadata(
+        Image<Rgba32> image,
+        ulong payload,
+        string receiptToken,
+        ArtworkProvenanceInfo? provenance)
+    {
+        var creator = string.IsNullOrWhiteSpace(provenance?.CreatorName) ? "Dillustration Creator" : provenance!.CreatorName!.Trim();
+        var title = string.IsNullOrWhiteSpace(provenance?.Title) ? $"Protected Artwork ({receiptToken})" : provenance!.Title!.Trim();
+        var prohibitAi = provenance?.ProhibitAiTraining ?? true;
+        var year = DateTimeOffset.UtcNow.Year;
+        var copyright = string.IsNullOrWhiteSpace(provenance?.CopyrightNotice)
+            ? $"© {year} {creator}. All rights reserved. Protected by Dillustration Content Credentials.{(prohibitAi ? " AI/ML training and data mining prohibited." : string.Empty)}"
+            : provenance!.CopyrightNotice!.Trim();
+
+        var pngMeta = image.Metadata.GetPngMetadata();
+        for (int i = pngMeta.TextData.Count - 1; i >= 0; i--)
+        {
+            var kw = pngMeta.TextData[i].Keyword;
+            if (kw.Equals("Author", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Title", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Copyright", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Software", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("AI-Training", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Dillustration-Receipt", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Dillustration-DwtPayload", StringComparison.OrdinalIgnoreCase))
+            {
+                pngMeta.TextData.RemoveAt(i);
+            }
+        }
+
+        pngMeta.TextData.Add(new PngTextData("Author", creator, "en", "Author"));
+        pngMeta.TextData.Add(new PngTextData("Title", title, "en", "Title"));
+        pngMeta.TextData.Add(new PngTextData("Copyright", copyright, "en", "Copyright"));
+        pngMeta.TextData.Add(new PngTextData("Software", "Dillustration Forensic Watermark & Content Credentials", "en", "Software"));
+        pngMeta.TextData.Add(new PngTextData("AI-Training", prohibitAi ? "disallow" : "allow", "en", "AI-Training"));
+        pngMeta.TextData.Add(new PngTextData("Dillustration-Receipt", receiptToken, "en", "Dillustration-Receipt"));
+        pngMeta.TextData.Add(new PngTextData("Dillustration-DwtPayload", $"0x{payload:X16}", "en", "Dillustration-DwtPayload"));
+
+        if (_c2paProvenance is not null)
+        {
+            var xmpBytes = _c2paProvenance.BuildXmpPacket(provenance, payload, receiptToken);
+            image.Metadata.XmpProfile = new XmpProfile(xmpBytes);
+        }
     }
 
     /// <summary>
@@ -404,14 +515,32 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         Stream imageStream,
         CancellationToken ct = default)
     {
+        var candidates = await ExtractInvisibleWatermarkCandidatesAsync(imageStream, ct);
+        return candidates.Count > 0 ? candidates[0] : null;
+    }
+
+    public async Task<IReadOnlyList<ulong>> ExtractInvisibleWatermarkCandidatesAsync(
+        Stream imageStream,
+        CancellationToken ct = default)
+    {
         imageStream.Position = 0;
         using var image = await Image.LoadAsync<Rgba32>(imageStream, ct);
-        var extractedPayload = ExtractDwtFromImage(image);
-        if (extractedPayload.HasValue)
+        var results = new List<ulong>(2);
+
+        var lumPayload = ExtractDwtFromImage(image);
+        if (lumPayload.HasValue && lumPayload.Value != 0)
         {
-            _logger.LogInformation("Trích xuất DWT Watermark hoàn tất: {Payload:X}", extractedPayload.Value);
+            _logger.LogInformation("Trích xuất Luminance DWT thành công: {Payload:X}", lumPayload.Value);
+            results.Add(lumPayload.Value);
         }
-        return extractedPayload;
+
+        var legacyPayload = ExtractLegacyBlueDwtFromImage(image);
+        if (legacyPayload.HasValue && legacyPayload.Value != 0 && !results.Contains(legacyPayload.Value))
+        {
+            results.Add(legacyPayload.Value);
+        }
+
+        return results;
     }
 
     public async Task<long?> ComputeVisualHashAsync(
@@ -437,8 +566,6 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         using var image = await Image.LoadAsync<Rgba32>(imageStream, ct);
 
         var hashes = new List<long>();
-        var rawHash = ComputeDHash(image);
-        if (rawHash.HasValue) hashes.Add(rawHash.Value);
 
         ulong? trimmedDwt = null;
         using var trimmed = TrimUniformBorders(image);
@@ -447,6 +574,15 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             trimmedDwt = ExtractDwtFromImage(trimmed);
             var tHash = ComputeDHash(trimmed);
             if (tHash.HasValue && !hashes.Contains(tHash.Value)) hashes.Add(tHash.Value);
+
+            // Second-pass trim: khi ảnh chụp chứa cả nền ngoài + khung modal có padding/viền bên trong
+            using var innerTrimmed = TrimUniformBorders(trimmed);
+            if (innerTrimmed is not null)
+            {
+                trimmedDwt ??= ExtractDwtFromImage(innerTrimmed);
+                var innerHash = ComputeDHash(innerTrimmed);
+                if (innerHash.HasValue && !hashes.Contains(innerHash.Value)) hashes.Add(innerHash.Value);
+            }
 
             // Cắt nhẹ thêm 4% rìa để tránh icon badge / bo góc card ảnh hưởng độ tương phản cạnh
             if (trimmed.Width >= 100 && trimmed.Height >= 100)
@@ -461,6 +597,25 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 }
             }
         }
+
+        // Thử bỏ phần thanh tiêu đề modal ở mép trên (~10% chiều cao) rồi cắt lại viền UI
+        var baseForHeaderStrip = trimmed ?? image;
+        if (baseForHeaderStrip.Height >= 160 && baseForHeaderStrip.Width >= 100)
+        {
+            int headerCut = Math.Max(24, (int)Math.Round(baseForHeaderStrip.Height * 0.10));
+            if (baseForHeaderStrip.Height - headerCut >= 80)
+            {
+                using var noHeader = baseForHeaderStrip.Clone(ctx => ctx.Crop(new Rectangle(0, headerCut, baseForHeaderStrip.Width, baseForHeaderStrip.Height - headerCut)));
+                using var noHeaderTrimmed = TrimUniformBorders(noHeader);
+                var target = noHeaderTrimmed ?? noHeader;
+                trimmedDwt ??= ExtractDwtFromImage(target);
+                var nhHash = ComputeDHash(target);
+                if (nhHash.HasValue && !hashes.Contains(nhHash.Value)) hashes.Add(nhHash.Value);
+            }
+        }
+
+        var rawHash = ComputeDHash(image);
+        if (rawHash.HasValue && !hashes.Contains(rawHash.Value)) hashes.Add(rawHash.Value);
 
         return (trimmedDwt, hashes);
     }
@@ -486,6 +641,59 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             {
                 int row = bitIndex / 8;
                 int col = bitIndex % 8;
+                var origins = GetBitPatchOrigins(row, col, blockW, blockH, patchSpan, width, height);
+                if (origins.Count == 0) continue;
+
+                int votes = 0;
+                foreach (var (startX, startY) in origins)
+                {
+                    float sumB = 0;
+                    float sumC = 0;
+                    for (int dy = 0; dy < QuadrantSize; dy++)
+                    {
+                        var rowTop = accessor.GetRowSpan(startY + dy);
+                        var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
+                        for (int dx = 0; dx < QuadrantSize; dx++)
+                        {
+                            sumB += PixelLuminance(rowTop[startX + QuadrantSize + dx]);
+                            sumC += PixelLuminance(rowBot[startX + dx]);
+                        }
+                    }
+
+                    if (sumB > sumC) votes++;
+                }
+
+                if (votes * 2 > origins.Count)
+                {
+                    extractedPayload |= (1UL << bitIndex);
+                }
+            }
+        });
+
+        return extractedPayload;
+    }
+
+    private static ulong? ExtractLegacyBlueDwtFromImage(Image<Rgba32> image)
+    {
+        int width = image.Width;
+        int height = image.Height;
+
+        if (width < 128 || height < 128)
+        {
+            return null;
+        }
+
+        int blockW = width / 8;
+        int blockH = height / 8;
+        int patchSpan = LegacyQuadrantSize * 2;
+        ulong extractedPayload = 0;
+
+        image.ProcessPixelRows(accessor =>
+        {
+            for (int bitIndex = 0; bitIndex < PayloadBits; bitIndex++)
+            {
+                int row = bitIndex / 8;
+                int col = bitIndex % 8;
 
                 int startX = col * blockW + Math.Max(0, (blockW - patchSpan) / 2);
                 int startY = row * blockH + Math.Max(0, (blockH - patchSpan) / 2);
@@ -495,13 +703,13 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
                 float sumB = 0;
                 float sumC = 0;
-                for (int dy = 0; dy < QuadrantSize; dy++)
+                for (int dy = 0; dy < LegacyQuadrantSize; dy++)
                 {
                     var rowTop = accessor.GetRowSpan(startY + dy);
-                    var rowBot = accessor.GetRowSpan(startY + QuadrantSize + dy);
-                    for (int dx = 0; dx < QuadrantSize; dx++)
+                    var rowBot = accessor.GetRowSpan(startY + LegacyQuadrantSize + dy);
+                    for (int dx = 0; dx < LegacyQuadrantSize; dx++)
                     {
-                        sumB += rowTop[startX + QuadrantSize + dx].B;
+                        sumB += rowTop[startX + LegacyQuadrantSize + dx].B;
                         sumC += rowBot[startX + dx].B;
                     }
                 }
@@ -522,7 +730,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
         using var tiny = source.Clone(ctx => ctx.Resize(new ResizeOptions
         {
-            Size = new Size(9, 8),
+            Size = new SixLabors.ImageSharp.Size(9, 8),
             Mode = ResizeMode.Stretch,
             Sampler = KnownResamplers.Bicubic
         }));
@@ -584,11 +792,15 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             var cTR = accessor.GetRowSpan(0)[w - 1];
             var cBL = accessor.GetRowSpan(h - 1)[0];
             var cBR = accessor.GetRowSpan(h - 1)[w - 1];
+            var cML = accessor.GetRowSpan(h / 2)[Math.Min(w - 1, Math.Max(0, w / 20))];
+            var cMR = accessor.GetRowSpan(h / 2)[Math.Max(0, w - 1 - w / 20)];
 
             bool IsUiBg(Rgba32 p) =>
-                NearColor(p, cTL, 20) || NearColor(p, cTR, 20) || NearColor(p, cBL, 20) || NearColor(p, cBR, 20);
+                NearColor(p, cTL, 24) || NearColor(p, cTR, 24) || NearColor(p, cBL, 24) || NearColor(p, cBR, 24)
+                || NearColor(p, cML, 24) || NearColor(p, cMR, 24);
 
-            for (int y = 0; y < h - 48; y++)
+            var rowUniform = new bool[h];
+            for (int y = 0; y < h; y++)
             {
                 var r = accessor.GetRowSpan(y);
                 int flat = 0;
@@ -596,43 +808,91 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 {
                     if (IsUiBg(r[x])) flat++;
                 }
-                if (flat < w * 0.88) break;
-                top = y + 1;
+                rowUniform[y] = flat >= w * 0.85;
+            }
+
+            // Cho phép nhảy qua tối đa 3px đường viền mỏng (border/divider) trước khi dừng
+            for (int y = 0; y < h - 48; y++)
+            {
+                if (rowUniform[y])
+                {
+                    top = y + 1;
+                }
+                else if (y + 3 < h - 48 && (rowUniform[y + 1] || rowUniform[y + 2] || rowUniform[y + 3]))
+                {
+                    continue;
+                }
+                else
+                {
+                    break;
+                }
             }
 
             for (int y = h - 1; y > top + 48; y--)
             {
-                var r = accessor.GetRowSpan(y);
-                int flat = 0;
-                for (int x = 0; x < w; x++)
+                if (rowUniform[y])
                 {
-                    if (IsUiBg(r[x])) flat++;
+                    bottom = y - 1;
                 }
-                if (flat < w * 0.88) break;
-                bottom = y - 1;
+                else if (y - 3 > top + 48 && (rowUniform[y - 1] || rowUniform[y - 2] || rowUniform[y - 3]))
+                {
+                    continue;
+                }
+                else
+                {
+                    break;
+                }
             }
 
-            int span = bottom - top + 1;
-            for (int x = 0; x < w - 48; x++)
+            int yBandStart = Math.Max(top, h / 5);
+            int yBandEnd = Math.Min(bottom, h - h / 5);
+            if (yBandEnd - yBandStart < 32)
+            {
+                yBandStart = top;
+                yBandEnd = bottom;
+            }
+            int spanLen = yBandEnd - yBandStart + 1;
+            var colUniform = new bool[w];
+            for (int x = 0; x < w; x++)
             {
                 int flat = 0;
-                for (int y = top; y <= bottom; y++)
+                for (int y = yBandStart; y <= yBandEnd; y++)
                 {
                     if (IsUiBg(accessor.GetRowSpan(y)[x])) flat++;
                 }
-                if (flat < span * 0.88) break;
-                left = x + 1;
+                colUniform[x] = flat >= spanLen * 0.85;
+            }
+
+            for (int x = 0; x < w - 48; x++)
+            {
+                if (colUniform[x])
+                {
+                    left = x + 1;
+                }
+                else if (x + 3 < w - 48 && (colUniform[x + 1] || colUniform[x + 2] || colUniform[x + 3]))
+                {
+                    continue;
+                }
+                else
+                {
+                    break;
+                }
             }
 
             for (int x = w - 1; x > left + 48; x--)
             {
-                int flat = 0;
-                for (int y = top; y <= bottom; y++)
+                if (colUniform[x])
                 {
-                    if (IsUiBg(accessor.GetRowSpan(y)[x])) flat++;
+                    right = x - 1;
                 }
-                if (flat < span * 0.88) break;
-                right = x - 1;
+                else if (x - 3 > left + 48 && (colUniform[x - 1] || colUniform[x - 2] || colUniform[x - 3]))
+                {
+                    continue;
+                }
+                else
+                {
+                    break;
+                }
             }
         });
 
@@ -717,5 +977,184 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         await image.SaveAsPngAsync(outputStream, ct);
         outputStream.Position = 0;
         return outputStream;
+    }
+
+    public async Task<OrbFeatureProfile?> ExtractOrbProfileAsync(
+        Stream imageStream,
+        CancellationToken ct = default)
+    {
+        if (imageStream.CanSeek)
+        {
+            imageStream.Position = 0;
+        }
+        using var ms = new MemoryStream();
+        await imageStream.CopyToAsync(ms, ct);
+        var bytes = ms.ToArray();
+        if (bytes.Length == 0) return null;
+
+        using var decoded = Cv2.ImDecode(bytes, ImreadModes.Grayscale);
+        Mat? gray = null;
+        try
+        {
+            if (!decoded.Empty())
+            {
+                gray = decoded.Clone();
+            }
+            else
+            {
+                ms.Position = 0;
+                using var img = await Image.LoadAsync<Rgba32>(ms, ct);
+                using var pngStream = new MemoryStream();
+                await img.SaveAsPngAsync(pngStream, ct);
+                gray = Cv2.ImDecode(pngStream.ToArray(), ImreadModes.Grayscale);
+            }
+
+            if (gray is null || gray.Empty() || gray.Width < 48 || gray.Height < 48)
+                return null;
+
+            int longest = Math.Max(gray.Width, gray.Height);
+            if (longest > 800)
+            {
+                double scale = 800.0 / longest;
+                using var resized = new Mat();
+                Cv2.Resize(gray, resized, new OpenCvSharp.Size(
+                    Math.Max(48, (int)Math.Round(gray.Width * scale)),
+                    Math.Max(48, (int)Math.Round(gray.Height * scale))), 0, 0, InterpolationFlags.Area);
+                gray.Dispose();
+                gray = resized.Clone();
+            }
+
+            using var sift = OpenCvSharp.Features2D.SIFT.Create(nFeatures: 800, contrastThreshold: 0.03, edgeThreshold: 12);
+            using var descriptors = new Mat();
+            sift.DetectAndCompute(gray, null, out var keypoints, descriptors);
+
+            if (keypoints.Length < 8 || descriptors.Empty())
+                return null;
+
+            int rows = descriptors.Rows;
+            int cols = descriptors.Cols;
+            var descData = new float[rows * cols];
+            System.Runtime.InteropServices.Marshal.Copy(descriptors.Data, descData, 0, descData.Length);
+
+            var kpXy = new float[keypoints.Length * 2];
+            for (int i = 0; i < keypoints.Length; i++)
+            {
+                kpXy[i * 2] = keypoints[i].Pt.X;
+                kpXy[i * 2 + 1] = keypoints[i].Pt.Y;
+            }
+
+            // Tính lược đồ màu 24-bin từ MemoryStream đã buffer (tránh seek trên stream không hỗ trợ CanSeek)
+            ms.Position = 0;
+            using var imgForColor = await Image.LoadAsync<Rgba32>(ms, ct);
+            var colorHist = ComputeColorHistogram(imgForColor);
+
+            return new OrbFeatureProfile(descData, rows, cols, kpXy, colorHist);
+        }
+        finally
+        {
+            gray?.Dispose();
+        }
+    }
+
+    public (bool IsMatch, int Inliers, int GoodMatches) MatchOrbProfiles(
+        OrbFeatureProfile query,
+        OrbFeatureProfile candidate)
+    {
+        if (query.KeypointCount < 8 || candidate.KeypointCount < 8 || query.DescriptorCols != candidate.DescriptorCols)
+            return (false, 0, 0);
+
+        float colorSim = CosineSimilarity(query.ColorHistogram, candidate.ColorHistogram);
+        if (colorSim < 0.42f)
+            return (false, 0, 0);
+
+        using var queryDesc = Mat.FromPixelData(query.KeypointCount, query.DescriptorCols, MatType.CV_32FC1, query.DescriptorData);
+        using var candDesc = Mat.FromPixelData(candidate.KeypointCount, candidate.DescriptorCols, MatType.CV_32FC1, candidate.DescriptorData);
+        using var matcher = new BFMatcher(NormTypes.L2, crossCheck: false);
+
+        var knnMatches = matcher.KnnMatch(queryDesc, candDesc, k: 2);
+        var goodMatches = new List<DMatch>();
+        foreach (var pair in knnMatches)
+        {
+            if (pair.Length >= 2 && pair[0].Distance < 0.72f * pair[1].Distance)
+            {
+                goodMatches.Add(pair[0]);
+            }
+        }
+
+        if (goodMatches.Count < 8)
+            return (false, 0, goodMatches.Count);
+
+        var srcPts = new Point2f[goodMatches.Count];
+        var dstPts = new Point2f[goodMatches.Count];
+        for (int i = 0; i < goodMatches.Count; i++)
+        {
+            var m = goodMatches[i];
+            srcPts[i] = new Point2f(query.KeypointXY[m.QueryIdx * 2], query.KeypointXY[m.QueryIdx * 2 + 1]);
+            dstPts[i] = new Point2f(candidate.KeypointXY[m.TrainIdx * 2], candidate.KeypointXY[m.TrainIdx * 2 + 1]);
+        }
+
+        using var srcMat = InputArray.Create(srcPts);
+        using var dstMat = InputArray.Create(dstPts);
+        using var mask = new Mat();
+        using var homography = Cv2.FindHomography(srcMat, dstMat, HomographyMethods.Ransac, 4.0, mask);
+
+        if (homography.Empty() || mask.Empty() || homography.Rows != 3 || homography.Cols != 3)
+            return (false, 0, goodMatches.Count);
+
+        double h00 = homography.At<double>(0, 0);
+        double h01 = homography.At<double>(0, 1);
+        double h10 = homography.At<double>(1, 0);
+        double h11 = homography.At<double>(1, 1);
+        double det2x2 = h00 * h11 - h01 * h10;
+        if (det2x2 < 0.05 || det2x2 > 20.0)
+            return (false, 0, goodMatches.Count);
+
+        int inliers = 0;
+        for (int i = 0; i < mask.Rows; i++)
+        {
+            if (mask.At<byte>(i) != 0)
+                inliers++;
+        }
+
+        double inlierRatio = (double)inliers / goodMatches.Count;
+        bool isMatch = inliers >= 16 || (inliers >= 10 && inlierRatio >= 0.45 && colorSim >= 0.50f);
+        return (isMatch, inliers, goodMatches.Count);
+    }
+
+    private static float[] ComputeColorHistogram(Image<Rgba32> source)
+    {
+        using var thumb = source.Clone(ctx => ctx.Resize(new SixLabors.ImageSharp.Size(48, 48)));
+        var bins = new float[24];
+        int total = 48 * 48;
+        thumb.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < 48; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                for (int x = 0; x < 48; x++)
+                {
+                    var p = row[x];
+                    bins[p.R / 32] += 1f;
+                    bins[8 + p.G / 32] += 1f;
+                    bins[16 + p.B / 32] += 1f;
+                }
+            }
+        });
+        for (int i = 0; i < bins.Length; i++) bins[i] /= total;
+        return bins;
+    }
+
+    private static float CosineSimilarity(float[] a, float[] b)
+    {
+        if (a.Length != b.Length || a.Length == 0) return 0f;
+        float dot = 0f, normA = 0f, normB = 0f;
+        for (int i = 0; i < a.Length; i++)
+        {
+            dot += a[i] * b[i];
+            normA += a[i] * a[i];
+            normB += b[i] * b[i];
+        }
+        float denom = MathF.Sqrt(normA) * MathF.Sqrt(normB);
+        return denom > 1e-6f ? dot / denom : 0f;
     }
 }

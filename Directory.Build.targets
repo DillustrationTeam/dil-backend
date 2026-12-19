@@ -1,0 +1,9 @@
+<Project>
+  <!-- OpenCvSharp4 4.14.x bundles OpenCvSharp.Analyzers.dll targeting Roslyn 4.14,
+       which triggers CS9057 under .NET 8 SDK (Roslyn 4.11) with -warnaserror. -->
+  <Target Name="RemoveIncompatibleOpenCvAnalyzers" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'OpenCvSharp.Analyzers'" />
+    </ItemGroup>
+  </Target>
+</Project>

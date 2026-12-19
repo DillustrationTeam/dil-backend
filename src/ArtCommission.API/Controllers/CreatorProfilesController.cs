@@ -255,9 +255,16 @@ public class CreatorProfilesController : ApiControllerBase
                 payload = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
             } while (payload == 0);
 
+            var creatorName = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+                ?? User.FindFirst("name")?.Value;
+            var provenance = new ArtworkProvenanceInfo(
+                Title: Path.GetFileNameWithoutExtension(file.FileName),
+                CreatorName: creatorName,
+                ProhibitAiTraining: true);
+
             receiptToken = $"PUB-{fileId[..12].ToUpperInvariant()}";
             var preview = await _watermarkService.CreateReducedMarketplacePreviewAsync(
-                buffered, payload, receiptToken, 1200, cancellationToken);
+                buffered, payload, receiptToken, 1200, cancellationToken, provenance);
             await using var previewStream = preview.ProcessedStream;
             previewStream.Position = 0;
             var previewSha = Convert.ToHexString(await SHA256.HashDataAsync(previewStream, cancellationToken)).ToLowerInvariant();

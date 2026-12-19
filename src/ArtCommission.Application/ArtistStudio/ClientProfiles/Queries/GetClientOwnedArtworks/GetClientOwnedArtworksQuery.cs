@@ -184,6 +184,19 @@ public class GetClientOwnedArtworksQueryHandler
                         ?? finalMilestone?.WatermarkedUrl
                         ?? finalMilestone?.OriginalWipUrl;
 
+                    var milestonePreviews = c.Milestones
+                        .Where(m => !m.IsDeleted)
+                        .OrderBy(m => m.Sequence)
+                        .Select(m => new OwnedMilestonePreviewDto(
+                            m.Id,
+                            m.Sequence,
+                            m.Title,
+                            m.Status.ToString(),
+                            m.WipPreviewUrl ?? m.WatermarkedUrl ?? m.OriginalWipUrl
+                        ))
+                        .Where(mp => !string.IsNullOrWhiteSpace(mp.PreviewUrl))
+                        .ToList();
+
                     string? downloadUrl = null;
                     if (!string.IsNullOrEmpty(finalMilestone?.FinalDeliverableUrl))
                     {
@@ -208,6 +221,55 @@ public class GetClientOwnedArtworksQueryHandler
                         }
                     }
 
+                    string? finalPreviewImageUrl = null;
+                    if (!string.IsNullOrWhiteSpace(downloadUrl))
+                    {
+                        var cleanPath = downloadUrl.Split('?')[0];
+                        var isImageFinal = cleanPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                            || cleanPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                            || cleanPath.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                            || cleanPath.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+                            || cleanPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+
+                        if (isImageFinal)
+                        {
+                            finalPreviewImageUrl = downloadUrl;
+                        }
+                        else if (_commissionService is not null && !string.IsNullOrEmpty(finalMilestone?.FinalDeliverableUrl) && finalMilestone.FinalDeliverableUrl.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                var manifest = await _commissionService.GetDeliverablesManifestAsync(c.Id, request.UserId, cancellationToken);
+                                var imgEntry = manifest.Files.FirstOrDefault(f =>
+                                    f.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                                    || f.Name.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                                    || f.Name.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                                    || f.Name.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+                                    || f.Name.EndsWith(".gif", StringComparison.OrdinalIgnoreCase));
+                                if (imgEntry is not null)
+                                {
+                                    var imgDownload = await _commissionService.GetFinalDownloadUrlAsync(c.Id, request.UserId, imgEntry.Id, cancellationToken);
+                                    finalPreviewImageUrl = imgDownload.DownloadUrl;
+                                }
+                            }
+                            catch
+                            {
+                                // skip if manifest unreadable
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(finalPreviewImageUrl))
+                    {
+                        milestonePreviews.Add(new OwnedMilestonePreviewDto(
+                            finalMilestone?.Id ?? c.Id,
+                            milestonePreviews.Count > 0 ? milestonePreviews.Max(x => x.Sequence) + 1 : 1,
+                            "Bản bàn giao cuối",
+                            "Final",
+                            finalPreviewImageUrl
+                        ));
+                    }
+
                     var acquiredDate = c.UpdatedAt ?? c.CreatedAt;
                     var certNumber = $"DIL-COMM-{acquiredDate:yyyyMMdd}-{c.Id.ToString()[..8].ToUpperInvariant()}";
 
@@ -227,7 +289,8 @@ public class GetClientOwnedArtworksQueryHandler
                         CertificateNumber: certNumber,
                         HasMasterFile: !string.IsNullOrEmpty(downloadUrl) || !string.IsNullOrEmpty(finalMilestone?.FinalDeliverableUrl),
                         DownloadUrl: downloadUrl,
-                        ExclusiveBadge: "Commission Deliverable"
+                        ExclusiveBadge: "Commission Deliverable",
+                        MilestonePreviews: milestonePreviews
                     ));
                 }
             }

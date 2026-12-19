@@ -27,6 +27,14 @@ public sealed record DeliverableWatermarkOutput(
     IReadOnlyList<ProtectedFileRecord> Records
 );
 
+public sealed record OrbFeatureProfile(
+    float[] DescriptorData,
+    int KeypointCount,
+    int DescriptorCols,
+    float[] KeypointXY,
+    float[] ColorHistogram
+);
+
 public interface IArtworkWatermarkService
 {
     /// <summary>
@@ -37,7 +45,8 @@ public interface IArtworkWatermarkService
         Stream sourceImageStream,
         ulong payload,
         string receiptToken,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Tạo bản hiển thị công khai giảm độ phân giải cho Marketplace/Đấu giá và nhúng DWT 64-bit.
@@ -47,7 +56,8 @@ public interface IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         int maxDimension = 1200,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Gắn thuỷ vân cho sản phẩm bàn giao cuối cùng:
@@ -60,12 +70,20 @@ public interface IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Trích xuất mã số 64-bit ẩn từ ảnh nghi ngờ rò rỉ hoặc ảnh chụp màn hình.
     /// </summary>
     Task<ulong?> ExtractInvisibleWatermarkAsync(
+        Stream imageStream,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Trích xuất các ứng viên mã số 64-bit ẩn (ưu tiên Luminance DWT đa vùng, fallback DWT kênh Blue cũ).
+    /// </summary>
+    Task<IReadOnlyList<ulong>> ExtractInvisibleWatermarkCandidatesAsync(
         Stream imageStream,
         CancellationToken ct = default);
 
@@ -93,4 +111,18 @@ public interface IArtworkWatermarkService
         string receiptToken,
         bool applyMoirePattern = true,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Trích xuất đặc trưng điểm cục bộ ORB (bất biến xoay, co giãn, chụp nghiêng qua điện thoại, cắt xén & vẽ đè).
+    /// </summary>
+    Task<OrbFeatureProfile?> ExtractOrbProfileAsync(
+        Stream imageStream,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// So khớp 2 bộ đặc trưng ORB bằng Lowe's Ratio Test + RANSAC Homography; trả về (IsMatch, Inliers, GoodMatches).
+    /// </summary>
+    (bool IsMatch, int Inliers, int GoodMatches) MatchOrbProfiles(
+        OrbFeatureProfile query,
+        OrbFeatureProfile candidate);
 }
