@@ -318,6 +318,48 @@ Assert(
     items.All(i => i.Source == SubmissionDisputeSource.User || i.Source == SubmissionDisputeSource.System),
     "Every dispute DTO must expose a valid Source value");
 
+// =========================================================================
+// CASE 7: Hồ sơ tự động nhưng danh mục vi phạm (AiArt) VẪN ĐƯỢC phép truất quyền
+// =========================================================================
+var aiSubmission = new EventSubmission
+{
+    Id = Guid.NewGuid(),
+    EventId = platformEvent.Id,
+    SubmitterId = Guid.NewGuid(),
+    ArtworkId = Guid.NewGuid(),
+    Title = "Submission AI Flagged",
+    SubmittedAt = now.AddDays(-6)
+};
+db.EventSubmissions.Add(aiSubmission);
+
+var systemAiDispute = new SubmissionDispute
+{
+    Id = Guid.NewGuid(),
+    EventId = platformEvent.Id,
+    SubmissionId = aiSubmission.Id,
+    RaisedById = adminId,
+    Category = "AiArt",
+    Source = SubmissionDisputeSource.System,
+    Priority = "High",
+    Status = "Pending",
+    Reason = "[Tự động] Phát hiện dấu hiệu sử dụng AI.",
+    CreatedAt = now
+};
+db.SubmissionDisputes.Add(systemAiDispute);
+await db.SaveChangesAsync();
+
+var (aiDisqualifySuccess, _, aiDisqualifyErrors) = await resolveHandler.Handle(
+    new ResolveSubmissionDisputeCommand(
+        DisputeId: systemAiDispute.Id,
+        ModeratorId: adminId,
+        Resolution: "Disqualify",
+        Note: "Xác nhận vi phạm AI"),
+    CancellationToken.None);
+
+Assert(aiDisqualifySuccess, "System-sourced AiArt dispute must allow Disqualify: " + string.Join(", ", aiDisqualifyErrors));
+var aiSubAfter = await db.EventSubmissions.FirstAsync(s => s.Id == aiSubmission.Id);
+Assert(aiSubAfter.IsDisqualified, "AI-violating submission must be marked IsDisqualified");
+
 Console.WriteLine("\nALL SUBMISSION DISPUTE SOURCE CHECKS PASSED!");
 return 0;
 
