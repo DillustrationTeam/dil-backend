@@ -6,6 +6,7 @@ using ArtCommission.Domain.Entities.Dispute;
 using ArtCommission.Domain.Entities.Event;
 using ArtCommission.Domain.Enums;
 using ArtCommission.Infrastructure.Persistence;
+using MediatR;
 using Microsoft.EntityFrameworkCore;
 
 var inMemoryDbName = Guid.NewGuid().ToString();
@@ -17,6 +18,7 @@ await using var db = new AppDbContext(dbOptions);
 var now = DateTimeOffset.UtcNow;
 var adminId = Guid.NewGuid();
 var juryUserId = Guid.NewGuid();
+var headJuryUserId = Guid.NewGuid();
 var submitterId = Guid.NewGuid();
 
 void Assert(bool condition, string message)
@@ -61,13 +63,19 @@ var juryProfile = new ArtCommission.Domain.Entities.ArtistStudio.CreatorProfile
     UserId = juryUserId,
     DisplayName = "Jury"
 };
-db.CreatorProfiles.Add(juryProfile);
+var headJuryProfile = new ArtCommission.Domain.Entities.ArtistStudio.CreatorProfile
+{
+    Id = Guid.NewGuid(),
+    UserId = headJuryUserId,
+    DisplayName = "Head Jury"
+};
+db.CreatorProfiles.AddRange(juryProfile, headJuryProfile);
 
 var headJury = new Jury
 {
     Id = Guid.NewGuid(),
     EventId = platformEvent.Id,
-    CreatorId = juryProfile.Id,
+    CreatorId = headJuryProfile.Id,
     IsHeadJury = true,
     CreatedAt = now,
     IsDeleted = false
@@ -138,7 +146,7 @@ Assert(regularResult.Success, "Regular jury score submission must succeed");
 var headResult = await scoreHandler.Handle(
     new SubmitJuryScoreCommand(
         submission.Id,
-        juryUserId,
+        headJuryUserId,
         new SubmitScoreDto
         {
             SubmissionId = submission.Id,
@@ -312,3 +320,41 @@ Assert(
 
 Console.WriteLine("\nALL SUBMISSION DISPUTE SOURCE CHECKS PASSED!");
 return 0;
+
+file sealed class FakeMediator : IMediator
+{
+    public Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+    {
+        if (typeof(TResponse) == typeof((bool, string, string[])))
+        {
+            object result = (false, "FakeMediator simulated failure", new[] { "FakeMediator simulated failure" });
+            return Task.FromResult((TResponse)result);
+        }
+
+        return Task.FromResult(default(TResponse)!);
+    }
+
+    public Task Send<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest
+        => Task.CompletedTask;
+
+    public Task<object?> Send(object request, CancellationToken cancellationToken = default)
+        => Task.FromResult<object?>(null);
+
+    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default)
+        => AsyncEnumerableEmpty<TResponse>();
+
+    public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
+        => AsyncEnumerableEmpty<object?>();
+
+    public Task Publish(object notification, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification
+        => Task.CompletedTask;
+
+    private static async IAsyncEnumerable<T> AsyncEnumerableEmpty<T>()
+    {
+        await Task.CompletedTask;
+        yield break;
+    }
+}
