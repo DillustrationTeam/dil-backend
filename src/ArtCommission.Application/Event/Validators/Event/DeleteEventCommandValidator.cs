@@ -20,9 +20,14 @@ public class DeleteEventCommandValidator : AbstractValidator<DeleteEventCommand>
     {
         var errors = new List<string>();
 
+        if (platformEvent.Status == EventStatus.Ended)
+        {
+            return errors;
+        }
+
         if (platformEvent.Status != EventStatus.Draft)
         {
-            errors.Add("Only events in Draft status can be deleted.");
+            errors.Add("Only events in Draft or Ended status can be deleted.");
         }
 
         if (platformEvent.SubmissionStartAt <= now)

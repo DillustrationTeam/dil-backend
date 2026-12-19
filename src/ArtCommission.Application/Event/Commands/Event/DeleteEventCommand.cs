@@ -48,8 +48,11 @@ public class DeleteEventCommandHandler
             return (false, deleteErrors.ToArray());
         }
 
-        if (platformEvent.Status == ArtCommission.Domain.Enums.EventStatus.Draft &&
-            platformEvent.SubmissionStartAt > now)
+        var canDeleteEnded = platformEvent.Status == ArtCommission.Domain.Enums.EventStatus.Ended;
+        var canDeleteDraft = platformEvent.Status == ArtCommission.Domain.Enums.EventStatus.Draft &&
+                             platformEvent.SubmissionStartAt > now;
+
+        if (canDeleteEnded || canDeleteDraft)
         {
             platformEvent.IsDeleted = true;
             platformEvent.UpdatedAt = now;
