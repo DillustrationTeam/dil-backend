@@ -60,6 +60,17 @@ public class UpdateJuryRoleCommandHandler
                 existing.IsHeadJury = false;
             }
         }
+        else if (jury.IsHeadJury)
+        {
+            // Prevent demoting the sole Head Jury without a replacement
+            var hasOtherHeadJury = await _db.Juries
+                .AnyAsync(j => j.EventId == jury.EventId && j.Id != jury.Id && j.IsHeadJury && !j.IsDeleted, cancellationToken);
+
+            if (!hasOtherHeadJury)
+            {
+                return (false, ["Sự kiện phải có ít nhất một Trưởng ban giám khảo. Hãy chỉ định thành viên khác làm Trưởng ban để thay thế."]);
+            }
+        }
 
         jury.IsHeadJury = request.IsHeadJury;
 
