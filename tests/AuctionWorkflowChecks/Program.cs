@@ -220,43 +220,129 @@ var sellerSelfBid = await handler.Handle(new PlaceBidCommand(sellerId, auction.I
 Ensure(!sellerSelfBid.Success, "[BE-12] Seller tự bid trên phiên của mình không bị chặn.");
 LogPass("BE-12", "PlaceBid: Chặn người bán tự đặt giá (Self-bidding block)");
 
+// [BE-13] Bật auto-bid khi phiên đã có người khác đặt giá → đặt ngay một lượt vượt lên
 var earlyAutoBidder = Guid.NewGuid();
+db.Wallets.Add(new Wallet { UserId = earlyAutoBidder, Balance = 100_000m });
+await db.SaveChangesAsync();
 var earlyAuto = await handler.Handle(new PlaceBidCommand(earlyAutoBidder, auction.Id, 0m, true, 1_500m), default);
-Ensure(earlyAuto.Success && auction.CurrentPrice == 1_100m, "[BE-13] Proxy-bid không nâng giá đúng một bước.");
-Ensure(earlyAuto.Data!.Bid.HoldAmount <= 1_500m, "[BE-13] Tiền giữ vượt trần proxy-bid.");
-LogPass("BE-13", "PlaceBid: Proxy-bid tự động nâng 1 bước giá và giữ trần cọc");
-// [BE-14] PlaceBid: Proxy-bid trần thấp hơn bị outbid ngay lập tức
-var weakAutoBidder = Guid.NewGuid();
-var weakAuto = await handler.Handle(new PlaceBidCommand(weakAutoBidder, auction.Id, 0m, true, 1_200m), default);
-Ensure(weakAuto.Success && weakAuto.Data!.Bid.BidStatus == BidStatus.Outbid.ToString(), "[BE-14] Proxy-bid yếu hơn không bị đánh dấu Outbid.");
-LogPass("BE-14", "PlaceBid: Proxy-bid trần thấp hơn bị đánh dấu Outbid ngay lập tức");
+Ensure(earlyAuto.Success && earlyAuto.Data!.Bid is not null
+       && earlyAuto.Data!.Bid!.BidStatus == BidStatus.Leading.ToString()
+       && earlyAuto.Data!.Bid!.Amount == 1_100m
+       && auction.CurrentPrice == 1_100m && auction.BidCount == 2
+       && (await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading)).BidderId == earlyAutoBidder,
+    "[BE-13] Bật auto-bid khi phiên đã có người đặt giá phải đặt ngay lượt vượt lên.");
+Ensure((await db.AuctionAutoBids.SingleAsync(x => x.AuctionId == auction.Id && x.BidderId == earlyAutoBidder && !x.IsDeleted)).MaxAmount == 1_500m,
+    "[BE-13] Không lưu được trần auto-bid.");
+LogPass("BE-13", "PlaceBid: Bật auto-bid khi phiên đã có người đặt → đặt ngay vượt lên");
 
-// [BE-15] PlaceBid: Hòa trần proxy-bid ưu tiên người đặt trước
+// [BE-14] Có người đặt giá đè → auto-bid phản đòn đúng 1 bước giá
+var challenger = Guid.NewGuid();
+var challenged = await handler.Handle(new PlaceBidCommand(challenger, auction.Id, 1_200m), default);
+var autoLeader = await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading);
+Ensure(autoLeader.BidderId == earlyAutoBidder && autoLeader.Amount == 1_300m && auction.CurrentPrice == 1_300m,
+    "[BE-14] Có người đặt giá nhưng auto-bid không phản đòn đúng 1 bước giá.");
+Ensure(challenged.Success && challenged.Data!.Bid is not null
+       && challenged.Data!.Bid!.BidStatus == BidStatus.Outbid.ToString() && challenged.Data!.Bid!.Amount == 1_200m,
+    "[BE-14] Người đặt giá thường không bị đánh Outbid khi auto-bid vượt trần.");
+LogPass("BE-14", "PlaceBid: Auto-bid chỉ phản đòn khi có người đặt giá");
+
+// [BE-15] Hòa trần auto-bid ưu tiên người đăng ký trước
 var tiedAutoBidder = Guid.NewGuid();
 var tiedAuto = await handler.Handle(new PlaceBidCommand(tiedAutoBidder, auction.Id, 0m, true, 1_500m), default);
-Ensure(tiedAuto.Success && tiedAuto.Data!.Bid.BidStatus == BidStatus.Outbid.ToString(), "[BE-15] Hòa trần không ưu tiên người đăng ký trước.");
-Ensure((await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading)).BidderId == earlyAutoBidder,
-    "[BE-15] Người đăng ký auto-bid trước không giữ vị trí dẫn đầu khi hòa trần.");
+var tieLeader = await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading);
+Ensure(tiedAuto.Success && tieLeader.BidderId == earlyAutoBidder && tieLeader.Amount == 1_500m
+       && tiedAuto.Data!.Bid is not null
+       && tiedAuto.Data!.Bid!.BidStatus == BidStatus.Outbid.ToString(),
+    "[BE-15] Hòa trần không ưu tiên người đăng ký trước.");
 LogPass("BE-15", "PlaceBid: Hòa trần ưu tiên người đăng ký trước giữ vị trí Leading");
 
-// [BE-16] PlaceBid: Không để lộ trần auto-bid ra public Amount
-Ensure(tiedAuto.Data!.Bid.Amount != 1_500m, "[BE-16] API đã để lộ trần auto-bid trong Amount.");
-LogPass("BE-16", "PlaceBid: API bảo mật không để lộ trần auto-bid ra Amount");
+// [BE-16] Không để lộ trần auto-bid ra Amount công khai
+var outbidAllAutos = await handler.Handle(new PlaceBidCommand(Guid.NewGuid(), auction.Id, 1_600m), default);
+Ensure(outbidAllAutos.Success && outbidAllAutos.Data!.Bid is not null
+       && outbidAllAutos.Data!.Bid!.Amount == 1_600m && outbidAllAutos.Data!.Bid!.BidStatus == BidStatus.Leading.ToString(),
+    "[BE-16] Giá công khai không được lấy từ trần auto-bid.");
+LogPass("BE-16", "PlaceBid: API không để lộ trần auto-bid ra Amount công khai");
 
-var underMinimum = await handler.Handle(new PlaceBidCommand(Guid.NewGuid(), auction.Id, 0m, true, 1_599m), default);
-Ensure(!underMinimum.Success && auction.CurrentPrice == 1_500m, "Trần dưới giá tối thiểu đã làm thay đổi giá phiên.");
+// [BE-13b] Người đã có lượt đặt giá trong phiên: bật auto-bid không đặt thêm
+var leaderAfterChallenger3 = await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading);
+var alreadyBidRegister = await handler.Handle(
+    new PlaceBidCommand(leaderAfterChallenger3.BidderId, auction.Id, 0m, true, 1_700m), default);
+Ensure(alreadyBidRegister.Success && alreadyBidRegister.Data!.AutoBidMax == 1_700m
+       && auction.CurrentPrice == 1_600m && auction.BidCount == 7
+       && (await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading)).BidderId == leaderAfterChallenger3.BidderId,
+    "[BE-13b] Người đã đặt giá trong phiên bật auto-bid không được đặt thêm lượt mới.");
+LogPass("BE-13b", "PlaceBid: Người đã đặt giá bật auto-bid chỉ lưu trần, không đặt thêm");
+
+var underMinimum = await handler.Handle(new PlaceBidCommand(Guid.NewGuid(), auction.Id, 0m, true, 1_699m), default);
+Ensure(!underMinimum.Success && auction.CurrentPrice == 1_600m, "Trần dưới giá tối thiểu đã làm thay đổi giá phiên.");
+
+// [BE-16b] Trần auto-bid phải thấp hơn giá Mua ngay (tránh đẩy giá chạm/vượt giá mua ngay
+// mà không chốt buy-now → nút Mua ngay biến mất oan khi phiên vẫn Active).
+var buyNowArtwork = new Artwork
+{
+    Id = Guid.NewGuid(),
+    CreatorProfileId = creatorProfile.Id,
+    Title = "Buy-now guard artwork",
+    ImageUrl = "https://example.test/buynow-guard.png",
+    ModerationStatus = "Approved"
+};
+db.Artworks.Add(buyNowArtwork);
+var buyNowAuction = new Auction
+{
+    Id = Guid.NewGuid(),
+    SellerId = sellerId,
+    ArtworkId = buyNowArtwork.Id,
+    StartPrice = 1_000m,
+    CurrentPrice = 1_000m,
+    BidStep = 100m,
+    BuyNowPrice = 2_000m,
+    BidCount = 0,
+    StartAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+    EndAt = DateTimeOffset.UtcNow.AddMinutes(10),
+    Status = AuctionStatus.Active
+};
+db.Auctions.Add(buyNowAuction);
+await db.SaveChangesAsync();
+var overBuyNow = await handler.Handle(new PlaceBidCommand(Guid.NewGuid(), buyNowAuction.Id, 0m, true, 2_000m), default);
+Ensure(!overBuyNow.Success
+       && !await db.AuctionAutoBids.AnyAsync(x => x.AuctionId == buyNowAuction.Id && !x.IsDeleted)
+       && buyNowAuction.CurrentPrice == 1_000m && buyNowAuction.Status == AuctionStatus.Active,
+    "[BE-16b] Trần auto-bid ≥ giá Mua ngay không bị chặn.");
+var firstAutoBidder = Guid.NewGuid();
+var underBuyNow = await handler.Handle(new PlaceBidCommand(firstAutoBidder, buyNowAuction.Id, 0m, true, 1_900m), default);
+Ensure(underBuyNow.Success && underBuyNow.Data!.Bid is not null
+       && underBuyNow.Data!.Bid!.BidStatus == BidStatus.Leading.ToString()
+       && underBuyNow.Data!.Bid!.Amount == 1_000m
+       && buyNowAuction.CurrentPrice == 1_000m && buyNowAuction.BidCount == 1,
+    "[BE-16b] Phiên chưa có lượt đặt giá: bật auto-bid phải đặt luôn lượt đầu tiên ở giá khởi điểm.");
+// Người khác (chưa từng đặt trong phiên) bật auto-bid → đặt ngay để vượt lên.
+var secondAutoBidder = Guid.NewGuid();
+var secondAuto = await handler.Handle(new PlaceBidCommand(secondAutoBidder, buyNowAuction.Id, 0m, true, 1_950m), default);
+Ensure(secondAuto.Success && secondAuto.Data!.Bid is not null
+       && secondAuto.Data!.Bid!.BidStatus == BidStatus.Leading.ToString()
+       && secondAuto.Data!.Bid!.Amount == 1_950m
+       && buyNowAuction.CurrentPrice == 1_950m && buyNowAuction.BidCount == 2
+       && (await db.Bids.SingleAsync(b => b.AuctionId == buyNowAuction.Id && b.Status == BidStatus.Leading)).BidderId == secondAutoBidder,
+    "[BE-16b] Bật auto-bid khi người khác đang giữ giá phải đặt ngay để vượt lên.");
+LogPass("BE-16b", "PlaceBid: Trần auto-bid phải thấp hơn giá Mua ngay");
 
 // =========================================================================
 // NHÓM C: CONCURRENCY, VÍ VÀ KHÓA CỌC (BE-20 ĐẾN BE-23)
 // =========================================================================
-// [BE-20] Concurrency: Đặt giá trần cao hơn trở thành leader mới
+// [BE-20] Người chưa từng đặt trong phiên bật trần cao hơn → đặt ngay vượt lên
 var newLeader = Guid.NewGuid();
+db.Wallets.Add(new Wallet { UserId = newLeader, Balance = 100_000m });
+await db.SaveChangesAsync();
 var strongerAuto = await handler.Handle(new PlaceBidCommand(newLeader, auction.Id, 0m, true, 2_000m), default);
-Ensure(strongerAuto.Success && strongerAuto.Data!.Bid.Amount <= 2_000m, "[BE-20] Trần cao hơn không thắng hoặc giá vượt trần.");
+var newAutoLeader = await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading);
+Ensure(strongerAuto.Success && strongerAuto.Data!.Bid is not null && newAutoLeader.BidderId == newLeader
+       && newAutoLeader.Amount == 1_800m && auction.CurrentPrice == 1_800m,
+    "[BE-20] Trần cao hơn không thắng hoặc giá vượt trần.");
 LogPass("BE-20", "Concurrency: Phân xử thứ tự dẫn đầu và cập nhật CurrentPrice chính xác");
 
 // [BE-21] HoldDeposit: Tiền cọc được phong tỏa trong ví người dẫn đầu
-Ensure(strongerAuto.Data!.Bid.HoldAmount > 0 && strongerAuto.Data!.Bid.HoldAmount <= 2_000m, "[BE-21] Tiền cọc không được phong tỏa đúng mức.");
+Ensure(newAutoLeader.HoldStatus == HoldStatus.Held && newAutoLeader.HoldAmount == 1_800m,
+    "[BE-21] Tiền cọc không được phong tỏa đúng mức.");
 LogPass("BE-21", "HoldDeposit: Tiền cọc được phong tỏa chính xác trong ví bidder dẫn đầu");
 
 // [BE-22] HoldDeposit: Tiền cọc người bị vượt giá được hoàn trả
@@ -296,13 +382,14 @@ Ensure(!failed.Success && auction.EndAt == endAfterExtension, "[BE-19] Bid lỗi
 LogPass("BE-19", "Anti-snipe: Bid lỗi không làm thay đổi thời gian EndAt");
 
 // [BE-23] MyActiveBids: Trả về trạng thái dẫn đầu và tổng tiền đang khóa cọc
+var currentLeader = await db.Bids.SingleAsync(b => b.AuctionId == auction.Id && b.Status == BidStatus.Leading);
 var (myBidsSuccess, myBidsData, myBidsMeta, _) = await new MyActiveBidsQueryHandler(db).Handle(
-    new MyActiveBidsQuery(newLeader, null, 20), default);
+    new MyActiveBidsQuery(currentLeader.BidderId, null, 20), default);
 var totalLockedAmount = Convert.ToDecimal(
     myBidsMeta!.GetType().GetProperty("totalLockedAmount")!.GetValue(myBidsMeta));
 Ensure(myBidsSuccess && myBidsData!.Count == 1
        && myBidsData[0].ParticipationStatus == "Leading"
-       && myBidsData[0].LockedAmount == 2_000m
+       && myBidsData[0].LockedAmount == currentLeader.HoldAmount
        && totalLockedAmount == myBidsData[0].LockedAmount,
     "[BE-23] My Active Bids không trả đúng trạng thái dẫn đầu hoặc tổng tiền đang khóa.");
 LogPass("BE-23", "MyActiveBids: Truy vấn danh sách bid đang tham gia và tổng tiền khóa cọc");
@@ -447,7 +534,9 @@ var masterArtwork = new Artwork
     CreatorProfileId = deliverableSellerProfile.Id,
     Title = "Masterpiece Bundle",
     ImageUrl = "https://cdn.dillustration.test/artworks/masterpiece.zip",
-    FileSizeBytes = 52_428_800
+    FileSizeBytes = 52_428_800,
+    // EligibleArtworks chỉ nhận tranh đã kiểm duyệt (mặc định của entity là Pending).
+    ModerationStatus = "Approved"
 };
 db.Artworks.Add(masterArtwork);
 
