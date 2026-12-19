@@ -50,14 +50,47 @@ public class UpdateJuryRoleCommandHandler
 
         if (request.IsHeadJury)
         {
-            // If promoting to Head Jury, demote existing Head Jury if any
-            var existingHeadJuries = await _db.Juries
-                .Where(j => j.EventId == jury.EventId && j.Id != jury.Id && j.IsHeadJury && !j.IsDeleted)
-                .ToListAsync(cancellationToken);
+            // If promoting to Head Jury, demote existing Head Jury first in a transaction
+            // so the filtered unique index (IsHeadJury = 1 AND IsDeleted = 0) is never violated
+            // by EF Core UPDATE ordering during a single SaveChangesAsync.
+            var isRelational = _db.Database.IsRelational();
+            await using var tx = isRelational
+                ? await _db.Database.BeginTransactionAsync(cancellationToken)
+                : null;
 
-            foreach (var existing in existingHeadJuries)
+            try
             {
-                existing.IsHeadJury = false;
+                var existingHeadJuries = await _db.Juries
+                    .Where(j => j.EventId == jury.EventId && j.Id != jury.Id && j.IsHeadJury && !j.IsDeleted)
+                    .ToListAsync(cancellationToken);
+
+                if (existingHeadJuries.Count > 0)
+                {
+                    foreach (var existing in existingHeadJuries)
+                    {
+                        existing.IsHeadJury = false;
+                    }
+
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+
+                jury.IsHeadJury = true;
+                await _db.SaveChangesAsync(cancellationToken);
+
+                if (tx != null)
+                {
+                    await tx.CommitAsync(cancellationToken);
+                }
+
+                return (true, Array.Empty<string>());
+            }
+            catch
+            {
+                if (tx != null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                }
+                throw;
             }
         }
         else if (jury.IsHeadJury)
