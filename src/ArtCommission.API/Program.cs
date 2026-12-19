@@ -565,6 +565,8 @@ builder.Services.AddSwaggerGen(c =>
 builder.Services.AddScoped<ICommissionService, CommissionService>();
 builder.Services.AddScoped<IAddonService, AddonService>();
 builder.Services.AddScoped<IWatermarkService, WatermarkService>();
+builder.Services.Configure<C2paOptions>(builder.Configuration.GetSection(C2paOptions.SectionName));
+builder.Services.AddSingleton<IC2paProvenanceService, C2paProvenanceService>();
 builder.Services.AddScoped<IArtworkWatermarkService, ArtworkWatermarkService>();
 var r2AccountId = builder.Configuration["CloudflareR2:AccountId"];
 var r2Domain = builder.Configuration["CloudflareR2:PublicDomain"];

@@ -28,10 +28,11 @@ public sealed record DeliverableWatermarkOutput(
 );
 
 public sealed record OrbFeatureProfile(
-    byte[] DescriptorData,
+    float[] DescriptorData,
     int KeypointCount,
     int DescriptorCols,
-    float[] KeypointXY
+    float[] KeypointXY,
+    float[] ColorHistogram
 );
 
 public interface IArtworkWatermarkService
@@ -44,7 +45,8 @@ public interface IArtworkWatermarkService
         Stream sourceImageStream,
         ulong payload,
         string receiptToken,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Tạo bản hiển thị công khai giảm độ phân giải cho Marketplace/Đấu giá và nhúng DWT 64-bit.
@@ -54,7 +56,8 @@ public interface IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         int maxDimension = 1200,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Gắn thuỷ vân cho sản phẩm bàn giao cuối cùng:
@@ -67,7 +70,8 @@ public interface IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null);
 
     /// <summary>
     /// Trích xuất mã số 64-bit ẩn từ ảnh nghi ngờ rò rỉ hoặc ảnh chụp màn hình.

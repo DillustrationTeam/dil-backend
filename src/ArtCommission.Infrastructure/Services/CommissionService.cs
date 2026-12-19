@@ -662,8 +662,11 @@ public class CommissionService : ICommissionService
             var wipPayload = GenerateNonZeroPayload();
             var wipToken = $"WIP-{commissionId.ToString("N")[..6].ToUpperInvariant()}-M{milestone.Sequence}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
             await using var visibleWipStream = await CommissionPreviewWatermarkHelper.StampPreviewWatermarkAsync(fileStream, cancellationToken);
+            var wipProvenance = new ArtworkProvenanceInfo(
+                Title: $"{commission.Title} (WIP Milestone #{milestone.Sequence})",
+                ProhibitAiTraining: true);
             var wipResult = await _artworkWatermarkService.CreateReducedMarketplacePreviewAsync(
-                visibleWipStream, wipPayload, wipToken, 960, cancellationToken);
+                visibleWipStream, wipPayload, wipToken, 960, cancellationToken, wipProvenance);
             await using var wipStream = wipResult.ProcessedStream;
             wipStream.Position = 0;
             var wipSha = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(wipStream, cancellationToken)).ToLowerInvariant();
@@ -983,8 +986,11 @@ public class CommissionService : ICommissionService
             if (_artworkWatermarkService is not null)
             {
                 var summary = $"Commission={id} | Title={commission.Title} | Client={clientUser?.Email ?? commission.ClientId.ToString()}";
+                var finalProvenance = new ArtworkProvenanceInfo(
+                    Title: commission.Title,
+                    ProhibitAiTraining: true);
                 var processed = await _artworkWatermarkService.ProcessDeliverableWatermarkAsync(
-                    item.FileStream, safeName, item.ContentType, finalPayload, finalBatchToken, summary, cancellationToken);
+                    item.FileStream, safeName, item.ContentType, finalPayload, finalBatchToken, summary, cancellationToken, finalProvenance);
                 await using var outStream = processed.OutputStream;
                 outStream.Position = 0;
 

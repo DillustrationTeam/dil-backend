@@ -13,6 +13,9 @@ using OpenCvSharp;
 using SixLabors.Fonts;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Drawing.Processing;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Png.Chunks;
+using SixLabors.ImageSharp.Metadata.Profiles.Xmp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -26,6 +29,7 @@ namespace ArtCommission.Infrastructure.Services;
 public class ArtworkWatermarkService : IArtworkWatermarkService
 {
     private readonly ILogger<ArtworkWatermarkService> _logger;
+    private readonly IC2paProvenanceService? _c2paProvenance;
     private const int PayloadBits = 64;
     private const float EmbeddingStrength = 16.0f; // Cường độ nhúng dải trung tần trên Luminance
     private const int QuadrantSize = 6; // Mỗi patch DWT 12x12 px (lớn hơn block 8x8 DCT của JPEG)
@@ -37,21 +41,25 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
     };
     private const long MaxZipRasterProcessBytes = 80L * 1024 * 1024;
 
-    public ArtworkWatermarkService(ILogger<ArtworkWatermarkService> logger)
+    public ArtworkWatermarkService(
+        ILogger<ArtworkWatermarkService> logger,
+        IC2paProvenanceService? c2paProvenance = null)
     {
         _logger = logger;
+        _c2paProvenance = c2paProvenance;
     }
 
     public async Task<WatermarkResult> EmbedInvisibleWatermarkAsync(
         Stream sourceImageStream,
         ulong payload,
         string receiptToken,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceImageStream.Position = 0;
         using var image = await Image.LoadAsync<Rgba32>(sourceImageStream, ct);
         ApplyDwtPayload(image, payload);
-        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "DWT Watermark", ct);
+        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "DWT Watermark", ct, provenance);
     }
 
     public async Task<WatermarkResult> CreateReducedMarketplacePreviewAsync(
@@ -59,7 +67,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         int maxDimension = 1200,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceImageStream.Position = 0;
         using var image = await Image.LoadAsync<Rgba32>(sourceImageStream, ct);
@@ -86,7 +95,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         }
 
         ApplyDwtPayload(image, payload);
-        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "Marketplace Reduced Preview", ct);
+        return await EncodeWatermarkResultAsync(image, payload, receiptToken, "Marketplace Reduced Preview", ct, provenance);
     }
 
     public async Task<DeliverableWatermarkOutput> ProcessDeliverableWatermarkAsync(
@@ -96,13 +105,14 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ArtworkProvenanceInfo? provenance = null)
     {
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         if (RasterExtensions.Contains(ext))
         {
             sourceStream.Position = 0;
-            var result = await EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct);
+            var result = await EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct, provenance);
             var outName = result.ContentType == "image/gif"
                 ? Path.ChangeExtension(fileName, ".gif")
                 : Path.ChangeExtension(fileName, ".png");
@@ -120,7 +130,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
         if (ext == ".zip")
         {
-            return await ProcessZipDeliverableAsync(sourceStream, fileName, payload, receiptToken, receiptSummaryText, ct);
+            return await ProcessZipDeliverableAsync(sourceStream, fileName, payload, receiptToken, receiptSummaryText, ct, provenance);
         }
 
         // File kỹ thuật số có layer/vector (.psd, .psb, .clip, .ai, .pdf): giữ nguyên nhị phân để không hỏng layer, ghi dấu SHA-256 truy vết
@@ -145,7 +155,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string receiptSummaryText,
-        CancellationToken ct)
+        CancellationToken ct,
+        ArtworkProvenanceInfo? provenance = null)
     {
         sourceStream.Position = 0;
         var tempOutPath = Path.Combine(Path.GetTempPath(), $"dil-wm-zip-{Guid.NewGuid():N}.zip");
@@ -183,7 +194,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
 
                         try
                         {
-                            var wm = await EmbedInvisibleWatermarkAsync(buffered, payload, receiptToken, ct);
+                            var wm = await EmbedInvisibleWatermarkAsync(buffered, payload, receiptToken, ct, provenance);
                             await using var wmStream = wm.ProcessedStream;
                             wmStream.Position = 0;
                             var entrySha = await ComputeSha256HexAsync(wmStream, ct);
@@ -419,7 +430,8 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         ulong payload,
         string receiptToken,
         string tag,
-        CancellationToken ct)
+        CancellationToken ct,
+        ArtworkProvenanceInfo? provenance = null)
     {
         var outputStream = new MemoryStream();
         if (image.Frames.Count > 1)
@@ -430,11 +442,70 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             return new WatermarkResult(outputStream, "image/gif", (long)payload, receiptToken);
         }
 
+        ApplyOwnershipMetadata(image, payload, receiptToken, provenance);
+
         await image.SaveAsPngAsync(outputStream, ct);
+
+        if (_c2paProvenance is not null)
+        {
+            var rawPng = outputStream.ToArray();
+            var signedPng = await _c2paProvenance.TrySignWithC2paAsync(rawPng, ".png", provenance, payload, receiptToken, ct);
+            if (!ReferenceEquals(signedPng, rawPng))
+            {
+                await outputStream.DisposeAsync();
+                outputStream = new MemoryStream(signedPng);
+            }
+        }
+
         outputStream.Position = 0;
 
         _logger.LogInformation("Nhúng {Tag} PNG Token {ReceiptToken}, Payload: {Payload:X}", tag, receiptToken, payload);
         return new WatermarkResult(outputStream, "image/png", (long)payload, receiptToken);
+    }
+
+    private void ApplyOwnershipMetadata(
+        Image<Rgba32> image,
+        ulong payload,
+        string receiptToken,
+        ArtworkProvenanceInfo? provenance)
+    {
+        var creator = string.IsNullOrWhiteSpace(provenance?.CreatorName) ? "Dillustration Creator" : provenance!.CreatorName!.Trim();
+        var title = string.IsNullOrWhiteSpace(provenance?.Title) ? $"Protected Artwork ({receiptToken})" : provenance!.Title!.Trim();
+        var prohibitAi = provenance?.ProhibitAiTraining ?? true;
+        var year = DateTimeOffset.UtcNow.Year;
+        var copyright = string.IsNullOrWhiteSpace(provenance?.CopyrightNotice)
+            ? $"© {year} {creator}. All rights reserved. Protected by Dillustration Content Credentials.{(prohibitAi ? " AI/ML training and data mining prohibited." : string.Empty)}"
+            : provenance!.CopyrightNotice!.Trim();
+
+        var pngMeta = image.Metadata.GetPngMetadata();
+        for (int i = pngMeta.TextData.Count - 1; i >= 0; i--)
+        {
+            var kw = pngMeta.TextData[i].Keyword;
+            if (kw.Equals("Author", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Title", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Copyright", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Software", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("AI-Training", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Dillustration-Receipt", StringComparison.OrdinalIgnoreCase)
+                || kw.Equals("Dillustration-DwtPayload", StringComparison.OrdinalIgnoreCase))
+            {
+                pngMeta.TextData.RemoveAt(i);
+            }
+        }
+
+        pngMeta.TextData.Add(new PngTextData("Author", creator, "en", "Author"));
+        pngMeta.TextData.Add(new PngTextData("Title", title, "en", "Title"));
+        pngMeta.TextData.Add(new PngTextData("Copyright", copyright, "en", "Copyright"));
+        pngMeta.TextData.Add(new PngTextData("Software", "Dillustration Forensic Watermark & Content Credentials", "en", "Software"));
+        pngMeta.TextData.Add(new PngTextData("AI-Training", prohibitAi ? "disallow" : "allow", "en", "AI-Training"));
+        pngMeta.TextData.Add(new PngTextData("Dillustration-Receipt", receiptToken, "en", "Dillustration-Receipt"));
+        pngMeta.TextData.Add(new PngTextData("Dillustration-DwtPayload", $"0x{payload:X16}", "en", "Dillustration-DwtPayload"));
+
+        if (_c2paProvenance is not null)
+        {
+            var xmpBytes = _c2paProvenance.BuildXmpPacket(provenance, payload, receiptToken);
+            image.Metadata.XmpProfile = new XmpProfile(xmpBytes);
+        }
     }
 
     /// <summary>
@@ -912,7 +983,10 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         Stream imageStream,
         CancellationToken ct = default)
     {
-        imageStream.Position = 0;
+        if (imageStream.CanSeek)
+        {
+            imageStream.Position = 0;
+        }
         using var ms = new MemoryStream();
         await imageStream.CopyToAsync(ms, ct);
         var bytes = ms.ToArray();
@@ -950,16 +1024,16 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 gray = resized.Clone();
             }
 
-            using var orb = ORB.Create(nFeatures: 600);
+            using var sift = OpenCvSharp.Features2D.SIFT.Create(nFeatures: 800, contrastThreshold: 0.03, edgeThreshold: 12);
             using var descriptors = new Mat();
-            orb.DetectAndCompute(gray, null, out var keypoints, descriptors);
+            sift.DetectAndCompute(gray, null, out var keypoints, descriptors);
 
-            if (keypoints.Length < 10 || descriptors.Empty())
+            if (keypoints.Length < 8 || descriptors.Empty())
                 return null;
 
             int rows = descriptors.Rows;
             int cols = descriptors.Cols;
-            var descData = new byte[rows * cols];
+            var descData = new float[rows * cols];
             System.Runtime.InteropServices.Marshal.Copy(descriptors.Data, descData, 0, descData.Length);
 
             var kpXy = new float[keypoints.Length * 2];
@@ -969,7 +1043,12 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 kpXy[i * 2 + 1] = keypoints[i].Pt.Y;
             }
 
-            return new OrbFeatureProfile(descData, rows, cols, kpXy);
+            // Tính lược đồ màu 24-bin từ MemoryStream đã buffer (tránh seek trên stream không hỗ trợ CanSeek)
+            ms.Position = 0;
+            using var imgForColor = await Image.LoadAsync<Rgba32>(ms, ct);
+            var colorHist = ComputeColorHistogram(imgForColor);
+
+            return new OrbFeatureProfile(descData, rows, cols, kpXy, colorHist);
         }
         finally
         {
@@ -981,24 +1060,28 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         OrbFeatureProfile query,
         OrbFeatureProfile candidate)
     {
-        if (query.KeypointCount < 10 || candidate.KeypointCount < 10 || query.DescriptorCols != candidate.DescriptorCols)
+        if (query.KeypointCount < 8 || candidate.KeypointCount < 8 || query.DescriptorCols != candidate.DescriptorCols)
             return (false, 0, 0);
 
-        using var queryDesc = Mat.FromPixelData(query.KeypointCount, query.DescriptorCols, MatType.CV_8UC1, query.DescriptorData);
-        using var candDesc = Mat.FromPixelData(candidate.KeypointCount, candidate.DescriptorCols, MatType.CV_8UC1, candidate.DescriptorData);
-        using var matcher = new BFMatcher(NormTypes.Hamming, crossCheck: false);
+        float colorSim = CosineSimilarity(query.ColorHistogram, candidate.ColorHistogram);
+        if (colorSim < 0.42f)
+            return (false, 0, 0);
+
+        using var queryDesc = Mat.FromPixelData(query.KeypointCount, query.DescriptorCols, MatType.CV_32FC1, query.DescriptorData);
+        using var candDesc = Mat.FromPixelData(candidate.KeypointCount, candidate.DescriptorCols, MatType.CV_32FC1, candidate.DescriptorData);
+        using var matcher = new BFMatcher(NormTypes.L2, crossCheck: false);
 
         var knnMatches = matcher.KnnMatch(queryDesc, candDesc, k: 2);
         var goodMatches = new List<DMatch>();
         foreach (var pair in knnMatches)
         {
-            if (pair.Length >= 2 && pair[0].Distance < 0.75f * pair[1].Distance)
+            if (pair.Length >= 2 && pair[0].Distance < 0.72f * pair[1].Distance)
             {
                 goodMatches.Add(pair[0]);
             }
         }
 
-        if (goodMatches.Count < 10)
+        if (goodMatches.Count < 8)
             return (false, 0, goodMatches.Count);
 
         var srcPts = new Point2f[goodMatches.Count];
@@ -1013,9 +1096,17 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         using var srcMat = InputArray.Create(srcPts);
         using var dstMat = InputArray.Create(dstPts);
         using var mask = new Mat();
-        using var homography = Cv2.FindHomography(srcMat, dstMat, HomographyMethods.Ransac, 5.0, mask);
+        using var homography = Cv2.FindHomography(srcMat, dstMat, HomographyMethods.Ransac, 4.0, mask);
 
-        if (homography.Empty() || mask.Empty())
+        if (homography.Empty() || mask.Empty() || homography.Rows != 3 || homography.Cols != 3)
+            return (false, 0, goodMatches.Count);
+
+        double h00 = homography.At<double>(0, 0);
+        double h01 = homography.At<double>(0, 1);
+        double h10 = homography.At<double>(1, 0);
+        double h11 = homography.At<double>(1, 1);
+        double det2x2 = h00 * h11 - h01 * h10;
+        if (det2x2 < 0.05 || det2x2 > 20.0)
             return (false, 0, goodMatches.Count);
 
         int inliers = 0;
@@ -1025,6 +1116,45 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 inliers++;
         }
 
-        return (inliers >= 10, inliers, goodMatches.Count);
+        double inlierRatio = (double)inliers / goodMatches.Count;
+        bool isMatch = inliers >= 16 || (inliers >= 10 && inlierRatio >= 0.45 && colorSim >= 0.50f);
+        return (isMatch, inliers, goodMatches.Count);
+    }
+
+    private static float[] ComputeColorHistogram(Image<Rgba32> source)
+    {
+        using var thumb = source.Clone(ctx => ctx.Resize(new SixLabors.ImageSharp.Size(48, 48)));
+        var bins = new float[24];
+        int total = 48 * 48;
+        thumb.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < 48; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                for (int x = 0; x < 48; x++)
+                {
+                    var p = row[x];
+                    bins[p.R / 32] += 1f;
+                    bins[8 + p.G / 32] += 1f;
+                    bins[16 + p.B / 32] += 1f;
+                }
+            }
+        });
+        for (int i = 0; i < bins.Length; i++) bins[i] /= total;
+        return bins;
+    }
+
+    private static float CosineSimilarity(float[] a, float[] b)
+    {
+        if (a.Length != b.Length || a.Length == 0) return 0f;
+        float dot = 0f, normA = 0f, normB = 0f;
+        for (int i = 0; i < a.Length; i++)
+        {
+            dot += a[i] * b[i];
+            normA += a[i] * a[i];
+            normB += b[i] * b[i];
+        }
+        float denom = MathF.Sqrt(normA) * MathF.Sqrt(normB);
+        return denom > 1e-6f ? dot / denom : 0f;
     }
 }
