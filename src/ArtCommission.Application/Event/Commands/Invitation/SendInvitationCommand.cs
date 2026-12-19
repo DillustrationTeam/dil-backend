@@ -110,6 +110,15 @@ public class SendInvitationCommandHandler
             return (false, null, ["Creator này hiện đã là thành viên ban giám khảo của sự kiện."]);
         }
 
+        // 5b. Kiểm tra xem Creator đã nộp bài dự thi trong sự kiện chưa
+        var hasSubmitted = await _db.EventSubmissions
+            .AnyAsync(s => s.EventId == request.EventId && s.SubmitterId == user.Id, cancellationToken);
+
+        if (hasSubmitted)
+        {
+            return (false, null, ["Creator này đã nộp bài dự thi trong sự kiện nên không thể được mời làm giám khảo."]);
+        }
+
         // 6. Kiểm tra xem đã có lời mời Pending chưa
         var hasPendingInvitation = await _db.Invitations
             .AnyAsync(i => i.EventId == request.EventId && i.SentToCreatorId == creator.Id && i.Status == InvitationStatus.Pending && !i.IsDeleted, cancellationToken);

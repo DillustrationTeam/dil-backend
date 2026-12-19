@@ -565,6 +565,8 @@ builder.Services.AddSwaggerGen(c =>
 builder.Services.AddScoped<ICommissionService, CommissionService>();
 builder.Services.AddScoped<IAddonService, AddonService>();
 builder.Services.AddScoped<IWatermarkService, WatermarkService>();
+builder.Services.Configure<C2paOptions>(builder.Configuration.GetSection(C2paOptions.SectionName));
+builder.Services.AddSingleton<IC2paProvenanceService, C2paProvenanceService>();
 builder.Services.AddScoped<IArtworkWatermarkService, ArtworkWatermarkService>();
 var r2AccountId = builder.Configuration["CloudflareR2:AccountId"];
 var r2Domain = builder.Configuration["CloudflareR2:PublicDomain"];
@@ -585,6 +587,7 @@ builder.Services.AddHttpClient<IArtworkMetadataService, GeminiArtworkMetadataSer
 builder.Services.AddHttpClient<IArtworkAiDetector, SightengineArtworkDetector>(client => client.Timeout = TimeSpan.FromSeconds(45));
 builder.Services.AddScoped<ArtworkAiScanService>();
 builder.Services.AddHostedService<ArtworkAiScanWorker>();
+builder.Services.AddMemoryCache();
 builder.Services.AddRateLimiter(options => {
     options.RejectionStatusCode = 429;
     options.AddPolicy("artwork-ai", context => RateLimitPartition.GetFixedWindowLimiter(
@@ -596,6 +599,9 @@ builder.Services.AddRateLimiter(options => {
     options.AddPolicy("ai-layout-hint", context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("forensic-view", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {

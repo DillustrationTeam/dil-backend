@@ -1,4 +1,6 @@
 using ArtCommission.Application.Auction.Commands.BuyNow;
+using ArtCommission.Application.Auction.Common;
+using ArtCommission.Application.Auction.DTOs;
 using ArtCommission.Application.Auction.Commands.CancelAutoBid;
 using ArtCommission.Application.Auction.Commands.CreateAuction;
 using ArtCommission.Application.Auction.Commands.DeleteAuction;
@@ -19,6 +21,7 @@ using ArtCommission.Application.Auction.Queries.GetDeliverableDownloadUrl;
 using ArtCommission.Application.Auction.Queries.GetMyWatchedAuctions;
 using ArtCommission.Application.Auction.Queries.GetMyPenalties;
 using ArtCommission.Application.Auction.Queries.GetPhysicalDeliveries;
+using ArtCommission.Application.Auction.Queries.GetSellerRating;
 using SixLabors.ImageSharp;
 using ArtCommission.Application.Common.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -119,6 +122,31 @@ public sealed record RevokePenaltyRequest(string Reason);
 
 public class AuctionsController : ApiControllerBase
 {
+    /// <summary>
+    /// Đẩy sự kiện <c>DeliveryUpdated</c> sau mỗi thao tác giao nhận thành công để bên kia
+    /// (người bán / người thắng / admin đang mở phiên) thấy thay đổi ngay, không cần F5.
+    /// </summary>
+    private Task PublishDeliveryUpdatedAsync(Guid auctionId, object? data, CancellationToken cancellationToken) =>
+        HttpContext.RequestServices
+            .GetRequiredService<IAuctionRealtimePublisher>()
+            .PublishDeliveryUpdatedAsync(auctionId, data as AuctionDeliveryDto, cancellationToken);
+
+    /// <summary>
+    /// Điểm đánh giá công khai của người bán (popover khi rê chuột ở trang đấu giá). Gồm cả
+    /// người bán không có hồ sơ nghệ sĩ (đánh giá gắn theo tài khoản người bán).
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("sellers/{sellerId:guid}/rating")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> GetSellerRating(Guid sellerId, CancellationToken cancellationToken)
+    {
+        var (success, data, errors) = await Mediator.Send(
+            new GetSellerRatingQuery(sellerId), cancellationToken);
+
+        return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
+    }
+
     /// <summary>Danh sách phiên người dùng đang tham gia và tổng tiền cọc còn khóa.</summary>
     /// <summary>Danh sách phiên người dùng đang theo dõi.</summary>
     [HttpGet("my-watches")]
@@ -728,6 +756,11 @@ public class AuctionsController : ApiControllerBase
                 request.NoteToSeller),
             cancellationToken);
 
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
+
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
 
@@ -746,7 +779,13 @@ public class AuctionsController : ApiControllerBase
             new DeclinePhysicalDeliveryCommand(CurrentUserId, auctionId),
             cancellationToken);
 
-        return success ? OkEnvelope(new { message = "Đã chuyển sang hình thức nhận file số." }) : BadRequestEnvelope(errors);
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, null, cancellationToken);
+            return OkEnvelope(new { message = "Đã chuyển sang hình thức nhận file số." });
+        }
+
+        return BadRequestEnvelope(errors);
     }
 
     /// <summary>Người bán cập nhật mã vận đơn và ảnh biên lai gửi hàng bưu cục (UC35).</summary>
@@ -771,6 +810,11 @@ public class AuctionsController : ApiControllerBase
                 request.ShippingReceiptUrl,
                 request.PackageImageUrl),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
@@ -799,6 +843,11 @@ public class AuctionsController : ApiControllerBase
                 request?.ArrivalProofUrl),
             cancellationToken);
 
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
+
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
 
@@ -819,6 +868,11 @@ public class AuctionsController : ApiControllerBase
         var (success, data, errors) = await Mediator.Send(
             new AcceptDigitalDeliveryCommand(CurrentUserId, auctionId),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
@@ -841,6 +895,11 @@ public class AuctionsController : ApiControllerBase
                 auctionId,
                 request?.DeliveryReceiptUrl),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
@@ -883,6 +942,11 @@ public class AuctionsController : ApiControllerBase
             new ResolveDeliveryDisputeCommand(CurrentUserId, auctionId, request.Decision, request.Note),
             cancellationToken);
 
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
+
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
 
@@ -907,6 +971,11 @@ public class AuctionsController : ApiControllerBase
                 request.EvidenceImageUrls,
                 request.EvidenceVideoUrl),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
@@ -934,6 +1003,11 @@ public class AuctionsController : ApiControllerBase
                 request.ImageUrls,
                 request.VideoUrl),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }
@@ -970,6 +1044,11 @@ public class AuctionsController : ApiControllerBase
         var (success, data, errors) = await Mediator.Send(
             new ResolveSellerAppealCommand(CurrentUserId, auctionId, request.Decision, request.Note),
             cancellationToken);
+
+        if (success)
+        {
+            await PublishDeliveryUpdatedAsync(auctionId, data, cancellationToken);
+        }
 
         return success ? OkEnvelope(data) : BadRequestEnvelope(errors);
     }

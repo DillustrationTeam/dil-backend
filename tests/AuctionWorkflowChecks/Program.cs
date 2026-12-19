@@ -815,6 +815,7 @@ sealed class TestAuctionRealtimePublisher : IAuctionRealtimePublisher
         return Task.CompletedTask;
     }
     public Task PublishAuctionStatusChangedAsync(Guid auctionId, string status, decimal currentPrice, DateTimeOffset endAt, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task PublishDeliveryUpdatedAsync(Guid auctionId, AuctionDeliveryDto? delivery, CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
 sealed class TestAuctionLifecycleNotifier : IAuctionLifecycleNotifier
