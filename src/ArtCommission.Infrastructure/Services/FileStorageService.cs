@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ArtCommission.Application.Commission.Interfaces;
 using ArtCommission.Application.Common.Interfaces;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,13 +25,16 @@ public class FileStorageService : IFileStorageService
 {
     private readonly StorageOptions _options;
     private readonly ILogger<FileStorageService> _logger;
+    private readonly IStorageService? _storageService;
 
     public FileStorageService(
         IOptions<StorageOptions> options,
-        ILogger<FileStorageService> logger)
+        ILogger<FileStorageService> logger,
+        IStorageService? storageService = null)
     {
         _options = options.Value;
         _logger = logger;
+        _storageService = storageService;
     }
 
     public Task<PresignedDownload> CreateDownloadUrlAsync(
@@ -46,6 +50,14 @@ public class FileStorageService : IFileStorageService
 
         if (!Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri))
         {
+            // Private storage key (R2 PrivateBucket hoặc /demo-uploads/private/...) -> cấp Presigned URL thật có hạn.
+            if (_storageService is not null && !fileUrl.StartsWith("/", StringComparison.Ordinal))
+            {
+                var signedExpiresAt = DateTimeOffset.UtcNow.Add(validFor);
+                var signedUrl = _storageService.GeneratePresignedDownloadUrl(fileUrl, validFor);
+                return Task.FromResult(new PresignedDownload(signedUrl, signedExpiresAt));
+            }
+
             throw new ArgumentException($"URL file không hợp lệ: {fileUrl}", nameof(fileUrl));
         }
 

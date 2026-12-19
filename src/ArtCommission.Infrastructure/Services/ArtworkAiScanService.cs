@@ -49,6 +49,7 @@ public class ArtworkAiScanService(AppDbContext db, IArtworkAiDetector detector)
             .OrderBy(x => x.CreatedAt).FirstOrDefaultAsync(ct);
         if (a is null) return false;
         var source = a.ImageUrl;
+        var scanUrl = !string.IsNullOrWhiteSpace(a.WatermarkedUrl) ? a.WatermarkedUrl : a.ImageUrl;
         if (a.AiScanImageUrl != source) a.AiScanAttempts = 0;
         a.AiScanStatus = "Processing"; a.AiScanImageUrl = source; a.AiScanAttempts++;
         a.AiDetectionScore = null; a.AiScanError = null; a.AiScanUpdatedAt = now;
@@ -56,7 +57,7 @@ public class ArtworkAiScanService(AppDbContext db, IArtworkAiDetector detector)
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return true; }
         decimal? result = null; string? failure = null;
-        try { result = await detector.DetectAsync(source, ct); }
+        try { result = await detector.DetectAsync(scanUrl, ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception) { failure = "Không kiểm tra được ảnh. Kiểm tra kết nối, cấu hình kho ảnh hoặc thử lại sau."; }
         await db.Entry(a).ReloadAsync(ct);

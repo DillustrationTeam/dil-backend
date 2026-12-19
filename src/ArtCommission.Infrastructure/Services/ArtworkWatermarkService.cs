@@ -945,28 +945,57 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
             });
         }
 
-        // 2. Vẽ chữ Forensic mờ lặp lại trên ảnh
-        var font = SystemFonts.TryGet("Arial", out var fontFamily)
-            ? fontFamily.CreateFont(16, FontStyle.Bold)
-            : SystemFonts.Collection.Families.GetEnumerator().MoveNext()
-                ? SystemFonts.Collection.Families.GetEnumerator().Current.CreateFont(16, FontStyle.Bold)
-                : null;
-
-        if (font != null)
+        // 2. Vẽ chữ watermark mờ lặp lại trên ảnh (tự đo chiều rộng chữ để không đè nhau, bóng nhẹ đọc được trên cả nền trắng và tối)
+        float fontSize = Math.Clamp(Math.Min(width, height) / 42f, 12f, 19f);
+        FontFamily? selectedFamily = null;
+        if (SystemFonts.TryGet("Arial", out var arialFamily))
         {
-            string watermarkText = $"© {creatorName} | {receiptToken}";
-            var textColor = new Color(new Rgba32(255, 255, 255, 18)); // Độ mờ 7%
+            selectedFamily = arialFamily;
+        }
+        else
+        {
+            foreach (var family in SystemFonts.Collection.Families)
+            {
+                selectedFamily = family;
+                break;
+            }
+        }
+
+        if (selectedFamily is { } familyRef)
+        {
+            string watermarkText = creatorName.StartsWith("Dillustration", StringComparison.OrdinalIgnoreCase)
+                ? creatorName
+                : $"Dillustration • © {creatorName}";
+
+            var font = familyRef.CreateFont(fontSize, FontStyle.Bold);
+            var measured = TextMeasurer.MeasureSize(watermarkText, new TextOptions(font));
+            float maxLabelWidth = Math.Max(width, height) * 0.65f;
+            if (measured.Width > maxLabelWidth && measured.Width > 0)
+            {
+                fontSize = Math.Max(10f, fontSize * (maxLabelWidth / measured.Width));
+                font = familyRef.CreateFont(fontSize, FontStyle.Bold);
+                measured = TextMeasurer.MeasureSize(watermarkText, new TextOptions(font));
+            }
+
+            int stepX = Math.Max(260, (int)Math.Ceiling(measured.Width + fontSize * 5.5f));
+            int stepY = Math.Max(130, (int)Math.Ceiling(fontSize * 7.5f));
+
+            var shadowColor = new Color(new Rgba32(0, 0, 0, 30));
+            var textColor = new Color(new Rgba32(255, 255, 255, 42));
 
             image.Mutate(ctx =>
             {
-                for (int y = 50; y < height; y += 180)
+                int row = 0;
+                for (int y = -height / 4; y < height + stepY; y += stepY, row++)
                 {
-                    for (int x = -100; x < width; x += 320)
+                    int xOffset = (row % 2 == 0) ? -stepX / 2 : 0;
+                    for (int x = xOffset; x < width + stepX; x += stepX)
                     {
                         var options = new DrawingOptions
                         {
-                            Transform = Matrix3x2.CreateRotation((float)(-25 * Math.PI / 180), new Vector2(x, y))
+                            Transform = Matrix3x2.CreateRotation((float)(-24 * Math.PI / 180), new Vector2(x, y))
                         };
+                        ctx.DrawText(options, watermarkText, font, shadowColor, new PointF(x + 1f, y + 1f));
                         ctx.DrawText(options, watermarkText, font, textColor, new PointF(x, y));
                     }
                 }

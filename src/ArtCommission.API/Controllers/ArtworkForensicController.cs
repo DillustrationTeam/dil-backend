@@ -173,7 +173,7 @@ public class ArtworkForensicController : ApiControllerBase
     [AllowAnonymous]
     [EnableRateLimiting("forensic-view")]
     [HttpGet("artworks/{id:guid}/protected-image")]
-    public async Task<IActionResult> GetProtectedImage(Guid id, [FromQuery] string? token, CancellationToken ct)
+    public async Task<IActionResult> GetProtectedImage(Guid id, [FromQuery] string? token, [FromQuery] bool visible = false, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -243,6 +243,44 @@ public class ArtworkForensicController : ApiControllerBase
             return NotFound();
         }
 
+        var latestAuction = await _db.Auctions
+            .AsNoTracking()
+            .Where(a => a.ArtworkId == id && !a.IsDeleted)
+            .OrderByDescending(a => a.CreatedAt)
+            .Select(a => new { a.Id, a.SellerId, a.WinnerId })
+            .FirstOrDefaultAsync(ct);
+
+        var isAuctionArtwork = visible || latestAuction is not null;
+        string? visibleWatermarkLabel = null;
+        if (isAuctionArtwork && !resolvedUrl.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
+        {
+            if (latestAuction is not null)
+            {
+                var userIds = latestAuction.WinnerId.HasValue
+                    ? new[] { latestAuction.SellerId, latestAuction.WinnerId.Value }
+                    : new[] { latestAuction.SellerId };
+                var names = await _db.Users
+                    .AsNoTracking()
+                    .Where(u => userIds.Contains(u.Id))
+                    .Select(u => new { u.Id, u.FullName })
+                    .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+                var authorName = names.GetValueOrDefault(latestAuction.SellerId)
+                    ?? artwork.CreatorProfile?.DisplayName
+                    ?? "Họa sĩ";
+                var currentOwnerName = latestAuction.WinnerId.HasValue
+                    ? (names.GetValueOrDefault(latestAuction.WinnerId.Value) ?? "Người thắng đấu giá")
+                    : authorName;
+                var auctionShortId = latestAuction.Id.ToString()[..8].ToUpperInvariant();
+                visibleWatermarkLabel = $"Dillustration • Đấu giá • Tác giả: {authorName} • Chủ sở hữu: {currentOwnerName} • {auctionShortId}";
+            }
+            else
+            {
+                var creatorLabel = artwork.CreatorProfile?.DisplayName ?? "Họa sĩ";
+                visibleWatermarkLabel = $"Dillustration • © {creatorLabel}";
+            }
+        }
+
         await using (sourceStream)
         {
             try
@@ -253,16 +291,42 @@ public class ArtworkForensicController : ApiControllerBase
                     ArtworkId: artwork.Id.ToString(),
                     ProhibitAiTraining: true);
 
-                var result = alreadyReduced
-                    ? await _watermarkService.EmbedInvisibleWatermarkAsync(sourceStream, payload, receiptToken, ct, provenance)
-                    : await _watermarkService.CreateReducedMarketplacePreviewAsync(sourceStream, payload, receiptToken, 1200, ct, provenance);
+                Stream workingStream = sourceStream;
+                Stream? visibleOverlayStream = null;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(visibleWatermarkLabel))
+                    {
+                        // Nướng watermark chìm trực tiếp vào pixel phía server cho tranh đấu giá
+                        // để mở trực tiếp trong Network Tab vẫn dính watermark (không chỉ dựa vào Canvas client).
+                        visibleOverlayStream = await _watermarkService.ApplyVisibleSecurityOverlayAsync(
+                            sourceStream,
+                            visibleWatermarkLabel,
+                            receiptToken,
+                            applyMoirePattern: false,
+                            ct: ct);
+                        workingStream = visibleOverlayStream;
+                    }
 
-                await using var processed = result.ProcessedStream;
-                processed.Position = 0;
-                using var ms = new MemoryStream();
-                await processed.CopyToAsync(ms, ct);
-                Response.Headers.CacheControl = "private, no-store";
-                return File(ms.ToArray(), result.ContentType);
+                    var result = alreadyReduced
+                        ? await _watermarkService.EmbedInvisibleWatermarkAsync(workingStream, payload, receiptToken, ct, provenance)
+                        : await _watermarkService.CreateReducedMarketplacePreviewAsync(workingStream, payload, receiptToken, 1200, ct, provenance);
+
+                    await using var processed = result.ProcessedStream;
+                    processed.Position = 0;
+                    using var ms = new MemoryStream();
+                    await processed.CopyToAsync(ms, ct);
+                    Response.Headers.CacheControl = "private, no-store";
+                    Response.Headers["X-Robots-Tag"] = "noindex, nofollow, noai, noimageai";
+                    return File(ms.ToArray(), result.ContentType);
+                }
+                finally
+                {
+                    if (visibleOverlayStream is not null)
+                    {
+                        await visibleOverlayStream.DisposeAsync();
+                    }
+                }
             }
             catch
             {

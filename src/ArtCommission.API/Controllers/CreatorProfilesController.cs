@@ -240,16 +240,19 @@ public class CreatorProfilesController : ApiControllerBase
         await stream.CopyToAsync(buffered, cancellationToken);
         buffered.Position = 0;
 
-        var fileId = Guid.NewGuid().ToString("N");
-        var key = $"artworks/{CurrentUserId}/{fileId}{extension}";
-        var imageUrl = await _storageService.UploadPublicAsync(buffered, key, file.ContentType, cancellationToken);
+        var masterId = Guid.NewGuid().ToString("N");
+        var previewId = Guid.NewGuid().ToString("N");
+        var masterKey = $"artworks-master/{CurrentUserId}/{masterId}{extension}";
 
-        string? watermarkedUrl = null;
-        string? receiptToken = null;
+        string watermarkedUrl;
+        string receiptToken;
+        string previewSha;
+        long? visualHash;
+        ulong payload;
+        string previewKey;
         try
         {
             buffered.Position = 0;
-            ulong payload;
             do
             {
                 payload = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
@@ -262,43 +265,48 @@ public class CreatorProfilesController : ApiControllerBase
                 CreatorName: creatorName,
                 ProhibitAiTraining: true);
 
-            receiptToken = $"PUB-{fileId[..12].ToUpperInvariant()}";
+            receiptToken = $"PUB-{previewId[..12].ToUpperInvariant()}";
             var preview = await _watermarkService.CreateReducedMarketplacePreviewAsync(
                 buffered, payload, receiptToken, 1200, cancellationToken, provenance);
             await using var previewStream = preview.ProcessedStream;
             previewStream.Position = 0;
-            var previewSha = Convert.ToHexString(await SHA256.HashDataAsync(previewStream, cancellationToken)).ToLowerInvariant();
+            previewSha = Convert.ToHexString(await SHA256.HashDataAsync(previewStream, cancellationToken)).ToLowerInvariant();
             previewStream.Position = 0;
-            var visualHash = await _watermarkService.ComputeVisualHashAsync(previewStream, trimBorders: false, cancellationToken);
+            visualHash = await _watermarkService.ComputeVisualHashAsync(previewStream, trimBorders: false, cancellationToken);
             previewStream.Position = 0;
 
             var previewExt = preview.ContentType == "image/gif" ? ".gif" : ".png";
-            var previewKey = $"artworks/{CurrentUserId}/{fileId}-preview{previewExt}";
+            previewKey = $"artworks/{CurrentUserId}/{previewId}{previewExt}";
             watermarkedUrl = await _storageService.UploadPublicAsync(previewStream, previewKey, preview.ContentType, cancellationToken);
-
-            _db.ArtworkWatermarkReceipts.Add(new ArtworkWatermarkReceipt
-            {
-                ArtworkId = null,
-                ReceiptToken = receiptToken,
-                NumericPayload = (long)payload,
-                VisualHash = visualHash,
-                FileSha256 = previewSha,
-                FileName = Path.GetFileName(previewKey),
-                ViewerUserId = CurrentUserId,
-                IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "publish",
-                UserAgent = Request.Headers.UserAgent.ToString(),
-                WatermarkType = "DwtPublish",
-                Status = "Active",
-                Notes = $"{imageUrl}\n{watermarkedUrl}"
-            });
-            await _db.SaveChangesAsync(cancellationToken);
         }
         catch
         {
-            // Giữ upload gốc thành công nếu ảnh không đọc được pixel
+            return BadRequestEnvelope("Không thể xử lý ảnh tác phẩm. Vui lòng kiểm tra định dạng ảnh hợp lệ (JPEG, PNG, WEBP hoặc GIF).");
         }
 
-        return OkEnvelope(new { imageUrl, watermarkedUrl, receiptToken });
+        // Lưu file gốc full-res vào Private Storage với key độc lập, không thể suy đoán từ URL preview công khai.
+        buffered.Position = 0;
+        var privateMasterKey = await _storageService.UploadPrivateAsync(buffered, masterKey, file.ContentType, cancellationToken);
+
+        _db.ArtworkWatermarkReceipts.Add(new ArtworkWatermarkReceipt
+        {
+            ArtworkId = null,
+            ReceiptToken = receiptToken,
+            NumericPayload = (long)payload,
+            VisualHash = visualHash,
+            FileSha256 = previewSha,
+            FileName = Path.GetFileName(previewKey),
+            ViewerUserId = CurrentUserId,
+            IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "publish",
+            UserAgent = Request.Headers.UserAgent.ToString(),
+            WatermarkType = "DwtPublish",
+            Status = "Active",
+            Notes = $"{watermarkedUrl}\n{privateMasterKey}"
+        });
+        await _db.SaveChangesAsync(cancellationToken);
+
+        // Trả URL preview công khai (1200px + DWT/C2PA) thay vì file gốc; master key được liên kết qua biên lai DwtPublish.
+        return OkEnvelope(new { imageUrl = watermarkedUrl, watermarkedUrl, receiptToken });
     }
 
     [HttpGet("creator/me/artworks")]
