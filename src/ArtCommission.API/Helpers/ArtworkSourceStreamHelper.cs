@@ -91,7 +91,19 @@ internal static class ArtworkSourceStreamHelper
             sourceUrl = $"{frontendOrigin.TrimEnd('/')}/{trimmed}";
         }
 
-        if (Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri))
+        {
+            // Private storage key (vd: artworks-master/{userId}/{masterId}.png) -> đọc từ local private hoặc R2 PrivateBucket.
+            var localPrivate = ResolveDemoUploadPrivateFile(sourceUrl, config);
+            if (localPrivate is not null) return File.OpenRead(localPrivate);
+
+            var r2PrivateStream = await TryLoadFromR2PrivateBucketAsync(sourceUrl, config, ct);
+            if (r2PrivateStream is not null) return r2PrivateStream;
+
+            return null;
+        }
+
+        if (uri is not null)
         {
             if (uri.AbsolutePath.StartsWith("/demo-uploads/public/", StringComparison.OrdinalIgnoreCase))
             {
@@ -178,5 +190,55 @@ internal static class ArtworkSourceStreamHelper
             return candidate;
         }
         return null;
+    }
+
+    private static string? ResolveDemoUploadPrivateFile(string relativeKey, IConfiguration config)
+    {
+        var root = config["LocalStorage:RootPath"]
+            ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "demo-uploads");
+        var privateRoot = Path.GetFullPath(Path.Combine(root, "private")) + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(Path.Combine(privateRoot, relativeKey.Replace('/', Path.DirectorySeparatorChar)));
+        if (candidate.StartsWith(privateRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
+        {
+            return candidate;
+        }
+        return null;
+    }
+
+    private static async Task<Stream?> TryLoadFromR2PrivateBucketAsync(string objectKey, IConfiguration config, CancellationToken ct)
+    {
+        var accountId = config["CloudflareR2:AccountId"];
+        var accessKey = config["CloudflareR2:AccessKeyId"];
+        var secretKey = config["CloudflareR2:SecretAccessKey"];
+        var privateBucket = config["CloudflareR2:PrivateBucket"] ?? "dil-art-private-vault";
+
+        if (string.IsNullOrWhiteSpace(accountId)
+            || accountId.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(accessKey)
+            || string.IsNullOrWhiteSpace(secretKey)
+            || string.IsNullOrWhiteSpace(objectKey))
+        {
+            return null;
+        }
+
+        try
+        {
+            var s3Config = new AmazonS3Config
+            {
+                ServiceURL = $"https://{accountId}.r2.cloudflarestorage.com",
+                AuthenticationRegion = "auto",
+                Timeout = TimeSpan.FromSeconds(15)
+            };
+            using var s3 = new AmazonS3Client(accessKey, secretKey, s3Config);
+            using var response = await s3.GetObjectAsync(privateBucket, objectKey.TrimStart('/'), ct);
+            var ms = new MemoryStream();
+            await response.ResponseStream.CopyToAsync(ms, ct);
+            ms.Position = 0;
+            return ms;
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

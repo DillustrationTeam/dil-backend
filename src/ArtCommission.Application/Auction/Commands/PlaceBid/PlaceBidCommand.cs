@@ -103,12 +103,15 @@ public sealed class PlaceBidCommandHandler
         var ceilingProbe = await _db.Auctions.FirstOrDefaultAsync(
             a => a.Id == request.AuctionId && !a.IsDeleted, cancellationToken);
 
-        if (ceilingProbe is { Status: AuctionStatus.Active, BuyNowPrice: { } ceilingPrice }
+        // Auto-bid chỉ đăng ký trần, chưa đặt giá — trần chạm giá mua ngay cũng chưa chốt
+        // buy-now; chỉ lượt đặt giá thường bằng/qua giá mua ngay mới mua ngay.
+        if (!request.IsAuto
+            && ceilingProbe is { Status: AuctionStatus.Active, BuyNowPrice: { } ceilingPrice }
             && ceilingPrice > 0m
             && ceilingProbe.EndAt > DateTimeOffset.UtcNow
             && ceilingProbe.SellerId != request.UserId)
         {
-            var ceilingRequest = request.IsAuto ? request.MaxAutoBid!.Value : request.Amount;
+            var ceilingRequest = request.Amount;
 
             if (ceilingRequest >= ceilingPrice)
             {
@@ -228,6 +231,16 @@ public sealed class PlaceBidCommandHandler
                     [$"Giá đặt tối thiểu là {minimumNextBid:N0} VND."], null);
             }
 
+            // Trần auto-bid phải thấp hơn giá Mua ngay: proxy khớp giá tối đa bằng trần, nên
+            // trần ≥ giá mua ngay sẽ đẩy CurrentPrice chạm/vượt giá mua ngay mà không chốt
+            // buy-now (nút Mua ngay biến mất oan khi phiên vẫn Active).
+            if (request.IsAuto && auction.BuyNowPrice is { } buyNowCeiling && buyNowCeiling > 0m
+                && requestedCap >= buyNowCeiling)
+            {
+                return (false, null,
+                    [$"Giá trần tự động phải thấp hơn giá mua ngay ({buyNowCeiling:N0} VND)."], null);
+            }
+
             var autoBids = await _db.AuctionAutoBids
                 .Where(x => x.AuctionId == auction.Id && !x.IsDeleted)
                 .ToListAsync(cancellationToken);
@@ -270,6 +283,39 @@ public sealed class PlaceBidCommandHandler
                 {
                     ownAutoBid.MaxAmount = requestedCap;
                     ownAutoBid.UpdatedAt = now;
+                }
+
+                // Chính người này đã có lượt đặt giá trong phiên: chỉ đăng ký/cập nhật trần,
+                // KHÔNG đặt thêm và không khoá cọc — proxy chỉ phản đòn khi có lượt đặt giá
+                // khác vào phiên (xem nhánh IsAuto = false).
+                // Chưa từng đặt (phiên trống hoặc chỉ có giá của người khác): đi tiếp xuống
+                // luồng tính giá để đặt ngay một lượt vượt lên giá hiện tại.
+                var hasOwnBid = await _db.Bids.AnyAsync(
+                    b => b.AuctionId == auction.Id && b.BidderId == request.UserId && !b.IsDeleted,
+                    cancellationToken);
+                if (hasOwnBid)
+                {
+                await _db.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+
+                var ownBid = await _db.Bids.AsNoTracking()
+                    .Where(b => b.AuctionId == auction.Id && b.BidderId == request.UserId && !b.IsDeleted)
+                    .OrderByDescending(b => b.PlacedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var ownWallet = await _db.Wallets.AsNoTracking()
+                    .FirstOrDefaultAsync(w => w.UserId == request.UserId && !w.IsDeleted, cancellationToken);
+
+                _logger.LogInformation(
+                    "Đăng ký auto-bid: auctionId={AuctionId}, bidderId={BidderId}, maxAutoBid={MaxAutoBid}.",
+                    auction.Id, request.UserId, requestedCap);
+
+                return (true,
+                    new PlaceBidResultDto(
+                        ownBid is null ? null : AuctionMapper.ToDto(ownBid),
+                        new WalletSnapshotDto(ownWallet?.Balance ?? 0m, ownWallet?.LockedBalance ?? 0m),
+                        requestedCap),
+                    [],
+                    null);
                 }
             }
 

@@ -53,8 +53,8 @@ public sealed class GetCreatorArtworksQueryHandler
                 artwork.CreatorProfileId,
                 artwork.Title,
                 artwork.Description,
-                artwork.ImageUrl,
-                artwork.ThumbnailUrl,
+                artwork.WatermarkedUrl ?? artwork.ImageUrl,
+                artwork.WatermarkedUrl ?? artwork.ThumbnailUrl ?? artwork.ImageUrl,
                 artwork.IsAiGenerated,
                 artwork.AiDetectionScore,
                 artwork.ModerationStatus,
@@ -167,17 +167,31 @@ public sealed class UpdateCreatorArtworkCommandHandler
                     && r.Notes.StartsWith(request.ImageUrl + "\n"),
                     cancellationToken);
 
+            string masterImageUrl = request.ImageUrl;
             string? watermarkedUrl = null;
             if (previewReceipt?.Notes is { } notes)
             {
                 var splitIdx = notes.IndexOf('\n');
                 if (splitIdx >= 0 && splitIdx + 1 < notes.Length)
                 {
-                    watermarkedUrl = notes[(splitIdx + 1)..];
+                    var pairedValue = notes[(splitIdx + 1)..].Trim();
+                    var isLegacyHttpUrl = pairedValue.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                        || pairedValue.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                        || pairedValue.StartsWith("/", StringComparison.Ordinal);
+
+                    if (isLegacyHttpUrl)
+                    {
+                        watermarkedUrl = pairedValue;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(pairedValue))
+                    {
+                        masterImageUrl = pairedValue;
+                        watermarkedUrl = request.ImageUrl;
+                    }
                 }
             }
 
-            artwork.ImageUrl = request.ImageUrl;
+            artwork.ImageUrl = masterImageUrl;
             artwork.WatermarkedUrl = watermarkedUrl;
             if (previewReceipt is not null)
             {
@@ -238,8 +252,8 @@ public sealed class UpdateCreatorArtworkCommandHandler
             artwork.CreatorProfileId,
             artwork.Title,
             artwork.Description,
-            artwork.ImageUrl,
-            artwork.ThumbnailUrl,
+            artwork.WatermarkedUrl ?? artwork.ImageUrl,
+            artwork.WatermarkedUrl ?? artwork.ThumbnailUrl ?? artwork.ImageUrl,
             artwork.IsAiGenerated,
             artwork.AiDetectionScore,
             artwork.ModerationStatus,

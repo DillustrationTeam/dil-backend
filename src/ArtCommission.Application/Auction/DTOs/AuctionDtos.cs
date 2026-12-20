@@ -266,10 +266,15 @@ public sealed record WalletSnapshotDto(
     decimal LockedBalance
 );
 
-/// <summary>Kết quả đặt giá — trả kèm số dư ví.</summary>
+/// <summary>
+/// Kết quả đặt giá — trả kèm số dư ví.
+/// <paramref name="Bid"/> null khi chỉ đăng ký auto-bid (chưa tạo lượt đặt giá nào),
+/// lúc đó <paramref name="AutoBidMax"/> là trần vừa đăng ký/cập nhật.
+/// </summary>
 public sealed record PlaceBidResultDto(
-    BidDto Bid,
-    WalletSnapshotDto Wallet
+    BidDto? Bid,
+    WalletSnapshotDto Wallet,
+    decimal? AutoBidMax = null
 );
 
 /// <summary>Trạng thái mới nhất khi bid thua một thao tác cạnh tranh.</summary>

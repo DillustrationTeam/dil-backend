@@ -211,6 +211,7 @@ public class GetDeliverableDownloadUrlQueryHandler
                      || deliverable.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase)
                      || deliverable.FileUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 
+        var previewImageUrl = artwork?.WatermarkedUrl ?? artworkDownloadUrl ?? artworkImageUrl;
         return (true, new DeliverableDownloadDto(
             presigned.Url,
             presigned.ExpiresAt,
@@ -219,7 +220,7 @@ public class GetDeliverableDownloadUrlQueryHandler
             deliverable.FileSizeBytes,
             certNumber,
             "Exclusive Ownership & Commercial Rights",
-            artworkImageUrl,
+            previewImageUrl,
             artworkDownloadUrl ?? artworkImageUrl,
             artwork?.Title,
             isArchive), 200, []);
