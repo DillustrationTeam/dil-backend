@@ -1135,32 +1135,46 @@ public class ArtworkForensicController : ApiControllerBase
                 a.Id,
                 a.Title,
                 CreatorName = a.CreatorProfile != null ? a.CreatorProfile.DisplayName : "Creator",
-                Url = !string.IsNullOrWhiteSpace(a.WatermarkedUrl) ? a.WatermarkedUrl : a.ImageUrl
+                a.WatermarkedUrl,
+                a.ImageUrl,
+                a.ThumbnailUrl
             })
             .ToListAsync(ct);
 
+        int artworksLoaded = 0;
         foreach (var art in artworks)
         {
-            if (string.IsNullOrWhiteSpace(art.Url)) continue;
+            var candidateUrls = new[] { art.WatermarkedUrl, art.ImageUrl, art.ThumbnailUrl };
+            if (candidateUrls.All(string.IsNullOrWhiteSpace)) continue;
+
             var cacheKey = $"forensic:orb:v2:art:{art.Id}";
             if (!_cache.TryGetValue(cacheKey, out OrbFeatureProfile? candidate))
             {
-                try
+                foreach (var url in candidateUrls)
                 {
-                    await using var s = await LoadSourceImageStreamAsync(art.Url, ct);
-                    if (s is not null)
+                    if (string.IsNullOrWhiteSpace(url)) continue;
+                    try
                     {
-                        candidate = await _watermarkService.ExtractOrbProfileAsync(s, ct);
+                        await using var s = await LoadSourceImageStreamAsync(url, ct);
+                        if (s is not null)
+                        {
+                            candidate = await _watermarkService.ExtractOrbProfileAsync(s, ct);
+                            if (candidate is not null) break;
+                        }
+                    }
+                    catch
+                    {
+                        candidate = null;
                     }
                 }
-                catch
+                if (candidate is not null)
                 {
-                    candidate = null;
+                    _cache.Set(cacheKey, candidate, TimeSpan.FromMinutes(30));
                 }
-                _cache.Set(cacheKey, candidate, TimeSpan.FromMinutes(30));
             }
 
             if (candidate is null) continue;
+            artworksLoaded++;
             var (isMatch, inliers, goodMatches) = _watermarkService.MatchOrbProfiles(queryProfile, candidate);
             if (isMatch && (inliers > bestInliers || (inliers == bestInliers && goodMatches > bestGoodMatches)))
             {
@@ -1172,6 +1186,10 @@ public class ArtworkForensicController : ApiControllerBase
                 bestCreatorName = art.CreatorName;
             }
         }
+
+        Serilog.Log.Information(
+            "[Forensic SIFT] QueryKp={QueryKp} Artworks={Total} Loaded={Loaded} BestArt={BestArt} BestInliers={Inliers} BestGood={Good}",
+            queryProfile.KeypointCount, artworks.Count, artworksLoaded, bestArtworkId, bestInliers, bestGoodMatches);
 
         var milestones = await _db.Milestones
             .AsNoTracking()

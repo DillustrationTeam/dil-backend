@@ -73,6 +73,17 @@ internal static class ArtworkSourceStreamHelper
                 if (localFile is not null) return File.OpenRead(localFile);
             }
 
+            var publicBase = (config["Storage:PublicBasePath"] ?? "/uploads").Trim('/');
+            if (!string.IsNullOrEmpty(publicBase) && trimmed.StartsWith(publicBase + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                var localRoot = config["Storage:LocalRootPath"] ?? Path.Combine(env.ContentRootPath, "uploads");
+                var relUpload = trimmed[(publicBase.Length + 1)..];
+                var fullRoot = Path.GetFullPath(localRoot) + Path.DirectorySeparatorChar;
+                var uploadFile = Path.GetFullPath(Path.Combine(fullRoot, relUpload.Replace('/', Path.DirectorySeparatorChar)));
+                if (uploadFile.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(uploadFile))
+                    return File.OpenRead(uploadFile);
+            }
+
             var wwwrootPath = Path.Combine(env.ContentRootPath, "wwwroot", trimmed.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(wwwrootPath)) return File.OpenRead(wwwrootPath);
 

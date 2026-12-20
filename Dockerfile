@@ -23,15 +23,17 @@ RUN mkdir -p /app/uploads /app/wwwroot/demo-uploads \
     && chown -R $APP_UID:$APP_UID /app/uploads /app/wwwroot
 
 # Font for drawing the visible "AI REFERENCE" watermark on AI reference sketches (ImageSharp needs a system font)
-# + native runtime dependencies for OpenCvSharp4.official.runtime.linux-x64 (SIFT + RANSAC forensic matching).
+# + OpenMP runtime for OpenCvSharp4.official.runtime.linux-x64.slim (SIFT + RANSAC forensic matching).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
-        libgtk-3-0 \
         libgomp1 \
-        libglib2.0-0 \
-        libgl1 \
     && rm -rf /var/lib/apt/lists/*
+
+# Verify native OpenCvSharp Linux library has zero unresolved .so dependencies at image build time.
+RUN test -f /app/runtimes/linux-x64/native/libOpenCvSharpExtern.so \
+    && ldd /app/runtimes/linux-x64/native/libOpenCvSharpExtern.so \
+    && ! ldd /app/runtimes/linux-x64/native/libOpenCvSharpExtern.so | grep -q "not found"
 
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production
