@@ -33,5 +33,6 @@ public record ModerationQueueItemDto
     public string ModerationStatus { get; init; } = "Pending";
 
     public bool IsAiGenerated { get; init; }
+    public decimal? AiDetectionScore { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
 }
