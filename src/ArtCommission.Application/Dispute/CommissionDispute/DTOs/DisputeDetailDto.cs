@@ -66,4 +66,19 @@ public record DisputeMilestoneDto
     public int RevisionCount { get; init; }
     public DateTimeOffset? SubmittedAt { get; init; }
     public DateTimeOffset? ApprovedAt { get; init; }
+    public List<DisputeMilestoneSubmissionDto> Submissions { get; init; } = new();
+}
+
+public record DisputeMilestoneSubmissionDto
+{
+    public Guid Id { get; init; }
+    public int Version { get; init; }
+    public string Status { get; init; } = string.Empty;
+    public string? WipPreviewUrl { get; init; }
+    public string? WatermarkedUrl { get; init; }
+    public string? CreatorNote { get; init; }
+    public string? RevisionFeedback { get; init; }
+    public string? RevisionFeedbackImageUrl { get; init; }
+    public DateTimeOffset SubmittedAt { get; init; }
+    public DateTimeOffset? ReviewedAt { get; init; }
 }

@@ -62,6 +62,32 @@ public static class DatabaseSeeder
                     ALTER TABLE [dbo].[ArtworkWatermarkReceipts] ADD [FileName] nvarchar(256) NULL;
                 IF COL_LENGTH('dbo.ArtworkWatermarkReceipts', 'VisualHash') IS NULL
                     ALTER TABLE [dbo].[ArtworkWatermarkReceipts] ADD [VisualHash] bigint NULL;
+            END
+
+            IF OBJECT_ID('dbo.MilestoneSubmissions', 'U') IS NULL
+            BEGIN
+                CREATE TABLE [dbo].[MilestoneSubmissions] (
+                    [Id] uniqueidentifier NOT NULL PRIMARY KEY,
+                    [MilestoneId] uniqueidentifier NOT NULL,
+                    [Version] int NOT NULL,
+                    [Status] nvarchar(50) NOT NULL,
+                    [OriginalWipUrl] nvarchar(500) NULL,
+                    [WipPreviewUrl] nvarchar(500) NULL,
+                    [WatermarkedUrl] nvarchar(500) NULL,
+                    [CreatorNote] nvarchar(2000) NULL,
+                    [RevisionFeedback] nvarchar(4000) NULL,
+                    [RevisionFeedbackImageUrl] nvarchar(500) NULL,
+                    [RevisionAnnotationsJson] nvarchar(max) NULL,
+                    [SubmittedAt] datetimeoffset NOT NULL,
+                    [ReviewedAt] datetimeoffset NULL,
+                    [CreatedAt] datetimeoffset NOT NULL,
+                    [UpdatedAt] datetimeoffset NULL,
+                    [IsDeleted] bit NOT NULL DEFAULT 0,
+                    CONSTRAINT [FK_MilestoneSubmissions_Milestones_MilestoneId]
+                        FOREIGN KEY ([MilestoneId]) REFERENCES [dbo].[Milestones] ([Id]) ON DELETE CASCADE
+                );
+                CREATE UNIQUE INDEX [IX_MilestoneSubmissions_MilestoneId_Version]
+                    ON [dbo].[MilestoneSubmissions] ([MilestoneId], [Version]);
             END");
 
         var roles = new[]
