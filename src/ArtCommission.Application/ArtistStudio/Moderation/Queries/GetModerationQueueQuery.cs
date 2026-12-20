@@ -82,6 +82,7 @@ public class GetModerationQueueQueryHandler
                 CategoryId = x.CategoryId,
                 CategoryName = x.Category != null ? x.Category.Name : x.Style,
                 SafeScore = x.SafeScore,
+                AiDetectionScore = x.AiDetectionScore,
                 FlagReason = x.FlagReason,
                 ModerationStatus = x.ModerationStatus,
                 IsAiGenerated = x.IsAiGenerated,
