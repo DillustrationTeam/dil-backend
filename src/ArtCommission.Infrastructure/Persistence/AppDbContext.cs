@@ -56,6 +56,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
     // Module Commission & Dispute
     public DbSet<Commission> Commissions => Set<Commission>();
     public DbSet<Milestone> Milestones => Set<Milestone>();
+    public DbSet<MilestoneSubmission> MilestoneSubmissions => Set<MilestoneSubmission>();
     public DbSet<Review> Reviews => Set<Review>();
     public DbSet<CommissionDispute> Disputes => Set<CommissionDispute>();
 

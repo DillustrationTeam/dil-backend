@@ -83,6 +83,7 @@ public interface IApplicationDbContext
     DbSet<ArtCommission.Domain.Entities.Commission.Commission> Commissions { get; }
     DbSet<ArtCommission.Domain.Entities.Dispute.CommissionDispute> Disputes { get; }
     DbSet<ArtCommission.Domain.Entities.Commission.Milestone> Milestones { get; }
+    DbSet<ArtCommission.Domain.Entities.Commission.MilestoneSubmission> MilestoneSubmissions { get; }
     DbSet<ArtCommission.Domain.Entities.Commission.Review> Reviews { get; }
 
     // Module Chat (UC26)

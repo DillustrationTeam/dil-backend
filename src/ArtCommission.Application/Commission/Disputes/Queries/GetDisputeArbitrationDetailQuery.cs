@@ -27,6 +27,7 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
             .AsNoTracking()
             .Include(d => d.Commission)
                 .ThenInclude(c => c.Milestones)
+                    .ThenInclude(m => m.Submissions)
             .FirstOrDefaultAsync(d => d.Id == request.DisputeId && !d.IsDeleted, cancellationToken);
 
         if (dispute == null)
@@ -84,7 +85,24 @@ public class GetDisputeArbitrationDetailQueryHandler : IRequestHandler<GetDisput
                 FinalDeliverableUrl = m.FinalDeliverableUrl,
                 RevisionCount = m.RevisionCount,
                 SubmittedAt = m.SubmittedAt,
-                ApprovedAt = m.ApprovedAt
+                ApprovedAt = m.ApprovedAt,
+                Submissions = m.Submissions
+                    .Where(s => !s.IsDeleted)
+                    .OrderBy(s => s.Version)
+                    .Select(s => new DisputeMilestoneSubmissionDto
+                    {
+                        Id = s.Id,
+                        Version = s.Version,
+                        Status = s.Status.ToString(),
+                        WipPreviewUrl = s.WipPreviewUrl,
+                        WatermarkedUrl = s.WatermarkedUrl,
+                        CreatorNote = s.CreatorNote,
+                        RevisionFeedback = s.RevisionFeedback,
+                        RevisionFeedbackImageUrl = s.RevisionFeedbackImageUrl,
+                        SubmittedAt = s.SubmittedAt,
+                        ReviewedAt = s.ReviewedAt
+                    })
+                    .ToList()
             })
             .ToList();
 

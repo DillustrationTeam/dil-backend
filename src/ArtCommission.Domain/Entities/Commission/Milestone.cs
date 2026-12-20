@@ -37,4 +37,5 @@ public class Milestone : BaseEntity
 
     // Navigation property
     public Commission Commission { get; set; } = null!;
+    public ICollection<MilestoneSubmission> Submissions { get; set; } = new List<MilestoneSubmission>();
 }

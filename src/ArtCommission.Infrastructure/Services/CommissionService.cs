@@ -381,6 +381,7 @@ public class CommissionService : ICommissionService
         var creatorProfileId = await CreatorProfileIdAsync(userId, cancellationToken);
         var commission = await _dbContext.Commissions
             .Include(c => c.Milestones)
+                .ThenInclude(m => m.Submissions)
             .Include(c => c.Reviews)
             .Include(c => c.Disputes)
             .AsNoTracking()
@@ -641,7 +642,9 @@ public class CommissionService : ICommissionService
         if (commission.Status != CommissionStatus.InProgress || commission.EscrowStatus is not (EscrowStatus.Deposited or EscrowStatus.PartialReleased))
             throw new InvalidOperationException("Commission is not funded and in progress.");
         if (fileStream == null || contentType == null) throw new ArgumentException("WIP file is required.");
-        var milestone = await _dbContext.Milestones.FirstOrDefaultAsync(m => m.Id == milestoneId && m.CommissionId == commissionId, cancellationToken);
+        var milestone = await _dbContext.Milestones
+            .Include(m => m.Submissions)
+            .FirstOrDefaultAsync(m => m.Id == milestoneId && m.CommissionId == commissionId, cancellationToken);
         if (milestone == null) throw new KeyNotFoundException("Không tìm thấy cột mốc milestone.");
         if (milestone.Sequence != commission.CurrentStage
             || milestone.Status is not (MilestoneStatus.Pending or MilestoneStatus.RevisionRequested or MilestoneStatus.Submitted))
@@ -698,14 +701,83 @@ public class CommissionService : ICommissionService
         }
 
 
+        var now = DateTimeOffset.UtcNow;
+        var previousStatus = milestone.Status;
+        var wasRevision = previousStatus == MilestoneStatus.RevisionRequested;
+
+        // Bảo toàn lịch sử cho dữ liệu cũ chưa có bản ghi MilestoneSubmissions trước khi ghi đè
+        if (!milestone.Submissions.Any(s => !s.IsDeleted)
+            && wasRevision
+            && !string.IsNullOrWhiteSpace(milestone.WipPreviewUrl ?? milestone.WatermarkedUrl))
+        {
+            var (prevComment, prevImgUrl, prevAnnotations) = DecodeRevisionFeedback(milestone.RevisionFeedback);
+            var legacySubmission = new MilestoneSubmission
+            {
+                MilestoneId = milestone.Id,
+                Version = 1,
+                Status = MilestoneStatus.RevisionRequested,
+                OriginalWipUrl = milestone.OriginalWipUrl,
+                WipPreviewUrl = milestone.WipPreviewUrl,
+                WatermarkedUrl = milestone.WatermarkedUrl,
+                CreatorNote = milestone.CreatorNote,
+                RevisionFeedback = prevComment,
+                RevisionFeedbackImageUrl = prevImgUrl,
+                RevisionAnnotationsJson = prevAnnotations,
+                SubmittedAt = milestone.SubmittedAt ?? milestone.CreatedAt,
+                ReviewedAt = milestone.UpdatedAt ?? now,
+                CreatedAt = milestone.SubmittedAt ?? milestone.CreatedAt,
+                UpdatedAt = milestone.UpdatedAt ?? now
+            };
+            _dbContext.MilestoneSubmissions.Add(legacySubmission);
+            milestone.Submissions.Add(legacySubmission);
+        }
+
+        // Nếu bản hiện tại đang chờ duyệt (chưa bị client phản hồi), cập nhật thay thế bản đó
+        // thay vì spam thêm phiên bản nháp; chỉ tạo phiên bản mới khi nộp lần đầu hoặc sau RevisionRequested.
+        var activePendingSubmission = previousStatus == MilestoneStatus.Submitted
+            ? milestone.Submissions
+                .Where(s => !s.IsDeleted && s.Status == MilestoneStatus.Submitted)
+                .OrderByDescending(s => s.Version)
+                .FirstOrDefault()
+            : null;
+
+        if (activePendingSubmission is not null)
+        {
+            activePendingSubmission.OriginalWipUrl = originalUrl;
+            activePendingSubmission.WipPreviewUrl = watermarkedUrl;
+            activePendingSubmission.WatermarkedUrl = watermarkedUrl;
+            activePendingSubmission.CreatorNote = creatorNote;
+            activePendingSubmission.SubmittedAt = now;
+            activePendingSubmission.UpdatedAt = now;
+        }
+        else
+        {
+            var nextVersion = milestone.Submissions.Any(s => !s.IsDeleted)
+                ? milestone.Submissions.Where(s => !s.IsDeleted).Max(s => s.Version) + 1
+                : 1;
+            var newSubmission = new MilestoneSubmission
+            {
+                MilestoneId = milestone.Id,
+                Version = nextVersion,
+                Status = MilestoneStatus.Submitted,
+                OriginalWipUrl = originalUrl,
+                WipPreviewUrl = watermarkedUrl,
+                WatermarkedUrl = watermarkedUrl,
+                CreatorNote = creatorNote,
+                SubmittedAt = now,
+                CreatedAt = now
+            };
+            _dbContext.MilestoneSubmissions.Add(newSubmission);
+            milestone.Submissions.Add(newSubmission);
+        }
+
         milestone.OriginalWipUrl = originalUrl;
         milestone.WipPreviewUrl = watermarkedUrl;
         milestone.WatermarkedUrl = watermarkedUrl;
         milestone.CreatorNote = creatorNote;
-        var wasRevision = milestone.Status == MilestoneStatus.RevisionRequested;
         milestone.Status = MilestoneStatus.Submitted;
-        milestone.SubmittedAt = DateTimeOffset.UtcNow;
-        milestone.UpdatedAt = DateTimeOffset.UtcNow;
+        milestone.SubmittedAt = now;
+        milestone.UpdatedAt = now;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -750,6 +822,43 @@ public class CommissionService : ICommissionService
             && commission.Milestones.All(m => m.Id == milestone.Id || m.Status == MilestoneStatus.Approved);
 
         var now = DateTimeOffset.UtcNow;
+        if (!_dbContext.Entry(milestone).Collection(m => m.Submissions).IsLoaded)
+            await _dbContext.Entry(milestone).Collection(m => m.Submissions).LoadAsync(cancellationToken);
+
+        var latestSubmitted = milestone.Submissions
+            .Where(s => !s.IsDeleted && s.Status == MilestoneStatus.Submitted)
+            .OrderByDescending(s => s.Version)
+            .FirstOrDefault();
+
+        if (latestSubmitted is null && !string.IsNullOrWhiteSpace(milestone.WipPreviewUrl ?? milestone.WatermarkedUrl))
+        {
+            var nextVersion = milestone.Submissions.Any(s => !s.IsDeleted)
+                ? milestone.Submissions.Where(s => !s.IsDeleted).Max(s => s.Version) + 1
+                : 1;
+            latestSubmitted = new MilestoneSubmission
+            {
+                MilestoneId = milestone.Id,
+                Version = nextVersion,
+                Status = MilestoneStatus.Approved,
+                OriginalWipUrl = milestone.OriginalWipUrl,
+                WipPreviewUrl = milestone.WipPreviewUrl,
+                WatermarkedUrl = milestone.WatermarkedUrl,
+                CreatorNote = milestone.CreatorNote,
+                SubmittedAt = milestone.SubmittedAt ?? now,
+                ReviewedAt = now,
+                CreatedAt = milestone.SubmittedAt ?? now,
+                UpdatedAt = now
+            };
+            _dbContext.MilestoneSubmissions.Add(latestSubmitted);
+            milestone.Submissions.Add(latestSubmitted);
+        }
+        else if (latestSubmitted is not null)
+        {
+            latestSubmitted.Status = MilestoneStatus.Approved;
+            latestSubmitted.ReviewedAt = now;
+            latestSubmitted.UpdatedAt = now;
+        }
+
         milestone.Status = MilestoneStatus.Approved;
         milestone.ApprovedAt = now;
         milestone.UpdatedAt = now;
@@ -792,7 +901,9 @@ public class CommissionService : ICommissionService
 
         var commission = await OwnedCommissionAsync(commissionId, clientId, creator: false, cancellationToken);
         if (commission.Status != CommissionStatus.InProgress) throw new InvalidOperationException("Commission is not in progress.");
-        var milestone = await _dbContext.Milestones.FirstOrDefaultAsync(m => m.Id == milestoneId && m.CommissionId == commissionId, cancellationToken);
+        var milestone = await _dbContext.Milestones
+            .Include(m => m.Submissions)
+            .FirstOrDefaultAsync(m => m.Id == milestoneId && m.CommissionId == commissionId, cancellationToken);
         if (milestone == null) throw new KeyNotFoundException("Không tìm thấy cột mốc milestone.");
         if (milestone.Status != MilestoneStatus.Submitted || milestone.Sequence != commission.CurrentStage)
             throw new InvalidOperationException("Milestone cannot be revised in this state.");
@@ -822,10 +933,51 @@ public class CommissionService : ICommissionService
             }
         }
 
+        var now = DateTimeOffset.UtcNow;
+        var latestSubmitted = milestone.Submissions
+            .Where(s => !s.IsDeleted && s.Status == MilestoneStatus.Submitted)
+            .OrderByDescending(s => s.Version)
+            .FirstOrDefault();
+
+        if (latestSubmitted is null && !string.IsNullOrWhiteSpace(milestone.WipPreviewUrl ?? milestone.WatermarkedUrl))
+        {
+            var nextVersion = milestone.Submissions.Any(s => !s.IsDeleted)
+                ? milestone.Submissions.Where(s => !s.IsDeleted).Max(s => s.Version) + 1
+                : 1;
+            latestSubmitted = new MilestoneSubmission
+            {
+                MilestoneId = milestone.Id,
+                Version = nextVersion,
+                Status = MilestoneStatus.RevisionRequested,
+                OriginalWipUrl = milestone.OriginalWipUrl,
+                WipPreviewUrl = milestone.WipPreviewUrl,
+                WatermarkedUrl = milestone.WatermarkedUrl,
+                CreatorNote = milestone.CreatorNote,
+                RevisionFeedback = request.FeedbackComment,
+                RevisionFeedbackImageUrl = redlineUrl,
+                RevisionAnnotationsJson = request.RevisionAnnotationsJson,
+                SubmittedAt = milestone.SubmittedAt ?? now,
+                ReviewedAt = now,
+                CreatedAt = milestone.SubmittedAt ?? now,
+                UpdatedAt = now
+            };
+            _dbContext.MilestoneSubmissions.Add(latestSubmitted);
+            milestone.Submissions.Add(latestSubmitted);
+        }
+        else if (latestSubmitted is not null)
+        {
+            latestSubmitted.Status = MilestoneStatus.RevisionRequested;
+            latestSubmitted.RevisionFeedback = request.FeedbackComment;
+            latestSubmitted.RevisionFeedbackImageUrl = redlineUrl;
+            latestSubmitted.RevisionAnnotationsJson = request.RevisionAnnotationsJson;
+            latestSubmitted.ReviewedAt = now;
+            latestSubmitted.UpdatedAt = now;
+        }
+
         milestone.Status = MilestoneStatus.RevisionRequested;
         milestone.RevisionCount += 1;
         milestone.RevisionFeedback = EncodeRevisionFeedback(request.FeedbackComment, redlineUrl, request.RevisionAnnotationsJson);
-        milestone.UpdatedAt = DateTimeOffset.UtcNow;
+        milestone.UpdatedAt = now;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -2374,7 +2526,25 @@ public class CommissionService : ICommissionService
             RevisionFeedbackImageUrl = revImgUrl,
             RevisionAnnotationsJson = revAnnotations,
             SubmittedAt = m.SubmittedAt,
-            ApprovedAt = m.ApprovedAt
+            ApprovedAt = m.ApprovedAt,
+            Submissions = m.Submissions
+                .Where(s => !s.IsDeleted)
+                .OrderBy(s => s.Version)
+                .Select(s => new MilestoneSubmissionDto
+                {
+                    Id = s.Id,
+                    Version = s.Version,
+                    Status = s.Status.ToString(),
+                    WipPreviewUrl = s.WipPreviewUrl,
+                    WatermarkedUrl = s.WatermarkedUrl,
+                    CreatorNote = s.CreatorNote,
+                    RevisionFeedback = s.RevisionFeedback,
+                    RevisionFeedbackImageUrl = s.RevisionFeedbackImageUrl,
+                    RevisionAnnotationsJson = s.RevisionAnnotationsJson,
+                    SubmittedAt = s.SubmittedAt,
+                    ReviewedAt = s.ReviewedAt
+                })
+                .ToList()
         };
     }
 
