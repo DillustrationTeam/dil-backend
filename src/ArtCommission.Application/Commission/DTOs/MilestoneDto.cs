@@ -22,6 +22,22 @@ public class MilestoneDto
     public string? RevisionAnnotationsJson { get; set; }
     public DateTimeOffset? SubmittedAt { get; set; }
     public DateTimeOffset? ApprovedAt { get; set; }
+    public List<MilestoneSubmissionDto> Submissions { get; set; } = new();
+}
+
+public class MilestoneSubmissionDto
+{
+    public Guid Id { get; set; }
+    public int Version { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public string? WipPreviewUrl { get; set; }
+    public string? WatermarkedUrl { get; set; }
+    public string? CreatorNote { get; set; }
+    public string? RevisionFeedback { get; set; }
+    public string? RevisionFeedbackImageUrl { get; set; }
+    public string? RevisionAnnotationsJson { get; set; }
+    public DateTimeOffset SubmittedAt { get; set; }
+    public DateTimeOffset? ReviewedAt { get; set; }
 }
 
 public class MilestoneCreateDto

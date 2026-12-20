@@ -185,14 +185,14 @@ public class GetClientOwnedArtworksQueryHandler
                         ?? finalMilestone?.OriginalWipUrl;
 
                     var milestonePreviews = c.Milestones
-                        .Where(m => !m.IsDeleted)
+                        .Where(m => !m.IsDeleted && m.Status == MilestoneStatus.Approved)
                         .OrderBy(m => m.Sequence)
                         .Select(m => new OwnedMilestonePreviewDto(
                             m.Id,
                             m.Sequence,
                             m.Title,
                             m.Status.ToString(),
-                            m.WipPreviewUrl ?? m.WatermarkedUrl ?? m.OriginalWipUrl
+                            m.WipPreviewUrl ?? m.WatermarkedUrl
                         ))
                         .Where(mp => !string.IsNullOrWhiteSpace(mp.PreviewUrl))
                         .ToList();
