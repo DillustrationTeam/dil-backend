@@ -792,7 +792,13 @@ app.Use(async (context, next) =>
     await next();
 });
 
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers["X-Robots-Tag"] = "noindex, noai, noimageai";
+    }
+});
 
 // File đính kèm chat và file bàn giao được phục vụ từ thư mục Storage:LocalRootPath,
 // KHÔNG phụ thuộc wwwroot (thư mục này có thể không tồn tại trong repo).
@@ -808,7 +814,11 @@ if (!string.IsNullOrWhiteSpace(storageOptions.LocalRootPath))
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = new PhysicalFileProvider(storageOptions.LocalRootPath),
-        RequestPath = storageOptions.PublicBasePath
+        RequestPath = storageOptions.PublicBasePath,
+        OnPrepareResponse = ctx =>
+        {
+            ctx.Context.Response.Headers["X-Robots-Tag"] = "noindex, noai, noimageai";
+        }
     });
 }
 

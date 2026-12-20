@@ -104,13 +104,29 @@ public class UploadArtworkCommandHandler : IRequestHandler<UploadArtworkCommand,
                 && r.Notes.StartsWith(request.ImageUrl + "\n"),
                 cancellationToken);
 
+        string masterImageUrl = request.ImageUrl;
         string? watermarkedUrl = null;
         if (previewReceipt?.Notes is { } notes)
         {
             var splitIdx = notes.IndexOf('\n');
             if (splitIdx >= 0 && splitIdx + 1 < notes.Length)
             {
-                watermarkedUrl = notes[(splitIdx + 1)..];
+                var pairedValue = notes[(splitIdx + 1)..].Trim();
+                var isLegacyHttpUrl = pairedValue.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || pairedValue.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || pairedValue.StartsWith("/", StringComparison.Ordinal);
+
+                if (isLegacyHttpUrl)
+                {
+                    // Định dạng cũ: dòng 1 = file gốc công khai, dòng 2 = URL preview
+                    watermarkedUrl = pairedValue;
+                }
+                else if (!string.IsNullOrWhiteSpace(pairedValue))
+                {
+                    // Định dạng mới: dòng 1 = URL preview công khai, dòng 2 = private master key
+                    masterImageUrl = pairedValue;
+                    watermarkedUrl = request.ImageUrl;
+                }
             }
         }
 
@@ -124,7 +140,7 @@ public class UploadArtworkCommandHandler : IRequestHandler<UploadArtworkCommand,
             CreatorProfileId = profile.Id,
             Title = request.Title.Trim(),
             Description = request.Description,
-            ImageUrl = request.ImageUrl,
+            ImageUrl = masterImageUrl,
             ThumbnailUrl = thumbnailUrl,
             WatermarkedUrl = watermarkedUrl,
             CategoryId = category?.Id,
@@ -178,8 +194,8 @@ public class UploadArtworkCommandHandler : IRequestHandler<UploadArtworkCommand,
             artwork.CreatorProfileId,
             artwork.Title,
             artwork.Description,
-            artwork.ImageUrl,
-            artwork.ThumbnailUrl,
+            artwork.WatermarkedUrl ?? artwork.ImageUrl,
+            artwork.WatermarkedUrl ?? artwork.ThumbnailUrl ?? artwork.ImageUrl,
             artwork.IsAiGenerated,
             artwork.AiDetectionScore,
             artwork.ModerationStatus,
