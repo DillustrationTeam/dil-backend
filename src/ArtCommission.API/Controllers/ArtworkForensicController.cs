@@ -776,9 +776,10 @@ public class ArtworkForensicController : ApiControllerBase
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Không phải ảnh raster đọc được bởi ImageSharp (ví dụ PSD/CLIP đổi đuôi)
+                // Ghi log để dễ chẩn đoán nếu lỗi native OpenCV/ImageSharp trên môi trường deploy
+                Serilog.Log.Warning(ex, "[Forensic] DecodeSuspectImage failed during image/SIFT inspection for {FileName}", file.FileName);
             }
         }
 
@@ -1128,7 +1129,7 @@ public class ArtworkForensicController : ApiControllerBase
             .Include(a => a.CreatorProfile)
             .Where(a => !a.IsDeleted && !a.Title.StartsWith("[DEMO]"))
             .OrderByDescending(a => a.CreatedAt)
-            .Take(80)
+            .Take(150)
             .Select(a => new
             {
                 a.Id,
@@ -1141,7 +1142,7 @@ public class ArtworkForensicController : ApiControllerBase
         foreach (var art in artworks)
         {
             if (string.IsNullOrWhiteSpace(art.Url)) continue;
-            var cacheKey = $"forensic:orb:art:{art.Id}";
+            var cacheKey = $"forensic:orb:v2:art:{art.Id}";
             if (!_cache.TryGetValue(cacheKey, out OrbFeatureProfile? candidate))
             {
                 try
@@ -1196,7 +1197,7 @@ public class ArtworkForensicController : ApiControllerBase
         {
             if (!string.IsNullOrWhiteSpace(ms.Url))
             {
-                var cacheKey = $"forensic:orb:ms:{ms.Id}";
+                var cacheKey = $"forensic:orb:v2:ms:{ms.Id}";
                 if (!_cache.TryGetValue(cacheKey, out OrbFeatureProfile? candidate))
                 {
                     try
@@ -1231,7 +1232,7 @@ public class ArtworkForensicController : ApiControllerBase
 
             if (!string.IsNullOrWhiteSpace(ms.FinalDeliverableUrl))
             {
-                var finalCacheKey = $"forensic:orb:msfinal:{ms.Id}";
+                var finalCacheKey = $"forensic:orb:v2:msfinal:{ms.Id}";
                 if (!_cache.TryGetValue(finalCacheKey, out OrbFeatureProfile? finalCandidate))
                 {
                     try

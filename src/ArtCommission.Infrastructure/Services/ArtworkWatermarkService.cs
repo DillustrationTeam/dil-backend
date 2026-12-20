@@ -1042,9 +1042,9 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 return null;
 
             int longest = Math.Max(gray.Width, gray.Height);
-            if (longest > 800)
+            if (longest > 1024)
             {
-                double scale = 800.0 / longest;
+                double scale = 1024.0 / longest;
                 using var resized = new Mat();
                 Cv2.Resize(gray, resized, new OpenCvSharp.Size(
                     Math.Max(48, (int)Math.Round(gray.Width * scale)),
@@ -1053,7 +1053,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
                 gray = resized.Clone();
             }
 
-            using var sift = OpenCvSharp.Features2D.SIFT.Create(nFeatures: 800, contrastThreshold: 0.03, edgeThreshold: 12);
+            using var sift = OpenCvSharp.Features2D.SIFT.Create(nFeatures: 1600, contrastThreshold: 0.025, edgeThreshold: 12);
             using var descriptors = new Mat();
             sift.DetectAndCompute(gray, null, out var keypoints, descriptors);
 
@@ -1092,9 +1092,9 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         if (query.KeypointCount < 8 || candidate.KeypointCount < 8 || query.DescriptorCols != candidate.DescriptorCols)
             return (false, 0, 0);
 
+        // Không chặn cứng bằng colorSim trước khi chạy SIFT vì ảnh chụp màn hình qua điện thoại
+        // thường dính viền trắng trình duyệt, ánh sáng lóa hoặc lệch cân bằng trắng khiến lược đồ màu toàn ảnh khác xa tranh gốc.
         float colorSim = CosineSimilarity(query.ColorHistogram, candidate.ColorHistogram);
-        if (colorSim < 0.42f)
-            return (false, 0, 0);
 
         using var queryDesc = Mat.FromPixelData(query.KeypointCount, query.DescriptorCols, MatType.CV_32FC1, query.DescriptorData);
         using var candDesc = Mat.FromPixelData(candidate.KeypointCount, candidate.DescriptorCols, MatType.CV_32FC1, candidate.DescriptorData);
@@ -1104,7 +1104,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         var goodMatches = new List<DMatch>();
         foreach (var pair in knnMatches)
         {
-            if (pair.Length >= 2 && pair[0].Distance < 0.72f * pair[1].Distance)
+            if (pair.Length >= 2 && pair[0].Distance < 0.76f * pair[1].Distance)
             {
                 goodMatches.Add(pair[0]);
             }
@@ -1125,7 +1125,7 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         using var srcMat = InputArray.Create(srcPts);
         using var dstMat = InputArray.Create(dstPts);
         using var mask = new Mat();
-        using var homography = Cv2.FindHomography(srcMat, dstMat, HomographyMethods.Ransac, 4.0, mask);
+        using var homography = Cv2.FindHomography(srcMat, dstMat, HomographyMethods.Ransac, 5.0, mask);
 
         if (homography.Empty() || mask.Empty() || homography.Rows != 3 || homography.Cols != 3)
             return (false, 0, goodMatches.Count);
@@ -1135,18 +1135,36 @@ public class ArtworkWatermarkService : IArtworkWatermarkService
         double h10 = homography.At<double>(1, 0);
         double h11 = homography.At<double>(1, 1);
         double det2x2 = h00 * h11 - h01 * h10;
-        if (det2x2 < 0.05 || det2x2 > 20.0)
+        if (det2x2 < 0.02 || det2x2 > 50.0)
             return (false, 0, goodMatches.Count);
 
+        float minDstX = float.MaxValue, maxDstX = float.MinValue;
+        float minDstY = float.MaxValue, maxDstY = float.MinValue;
         int inliers = 0;
         for (int i = 0; i < mask.Rows; i++)
         {
             if (mask.At<byte>(i) != 0)
+            {
                 inliers++;
+                var p = dstPts[i];
+                if (p.X < minDstX) minDstX = p.X;
+                if (p.X > maxDstX) maxDstX = p.X;
+                if (p.Y < minDstY) minDstY = p.Y;
+                if (p.Y > maxDstY) maxDstY = p.Y;
+            }
         }
 
+        if (inliers < 8)
+            return (false, inliers, goodMatches.Count);
+
+        float spread = MathF.Max(maxDstX - minDstX, maxDstY - minDstY);
+        if (spread < 24f)
+            return (false, inliers, goodMatches.Count);
+
         double inlierRatio = (double)inliers / goodMatches.Count;
-        bool isMatch = inliers >= 16 || (inliers >= 10 && inlierRatio >= 0.45 && colorSim >= 0.50f);
+        bool isMatch = inliers >= 14
+            || (inliers >= 9 && inlierRatio >= 0.35)
+            || (inliers >= 8 && inlierRatio >= 0.50 && colorSim >= 0.40f);
         return (isMatch, inliers, goodMatches.Count);
     }
 
