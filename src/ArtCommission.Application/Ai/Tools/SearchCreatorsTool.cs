@@ -15,7 +15,7 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
     public string Name => "search_creators";
 
     public string Description =>
-        "Finds and smart-ranks (0-100) approved creators by styles/keywords (name, specialty, headline, bio, artwork style/tag, or package title), commission price range (CommissionServices & RateCard), delivery days, rating, available slots, location, order availability, or AI-verified badge.";
+        "Finds and smart-ranks (0-100) approved creators by styles/keywords (name, specialty, headline, bio, artwork style/tag, or package title), commission price range (CommissionServices & RateCard), delivery days, rating, available slots, location, order availability, artwork count, or AI-verified badge.";
 
     public object ParametersSchema => new
     {
@@ -76,8 +76,8 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
             sortBy = new
             {
                 type = "string",
-                @enum = new[] { "smart_match", "rating", "followers", "price_asc", "completed_orders" },
-                description = "Optional sort order (defaults to smart_match)"
+                @enum = new[] { "smart_match", "rating", "followers", "price_asc", "completed_orders", "most_artworks" },
+                description = "Optional sort order (defaults to smart_match; use 'most_artworks' to find creators with the most artworks)"
             },
             limit = new
             {
@@ -229,6 +229,10 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
                 g => g.Key,
                 g => string.Join(" ", g.Select(a => $"{a.Style} {string.Join(" ", a.Tags)}")));
 
+        var artworkCountByCreator = artworkKeywords
+            .GroupBy(a => a.CreatorProfileId)
+            .ToDictionary(g => g.Key, g => g.Count());
+
         var hasPackageFilter = minPrice.HasValue || maxPrice.HasValue || maxDeliveryDays.HasValue;
         var scored = new List<ScoredCreator>();
 
@@ -350,12 +354,14 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
             }
 
             var minServicePrice = orderedPackages.Count > 0 ? orderedPackages.Min(p => p.Price) : (decimal?)null;
+            var artworkCount = artworkCountByCreator.GetValueOrDefault(c.Id, 0);
 
             scored.Add(new ScoredCreator(
                 matchScore,
                 c.RatingAverage,
                 c.FollowerCount,
                 c.CompletedOrdersCount,
+                artworkCount,
                 minServicePrice ?? decimal.MaxValue,
                 new
                 {
@@ -369,6 +375,7 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
                     c.RatingCount,
                     c.FollowerCount,
                     c.CompletedOrdersCount,
+                    artworkCount,
                     c.IsAcceptingOrders,
                     c.AvailableSlots,
                     c.IsAiVerified,
@@ -391,6 +398,7 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
             "rating" => scored.OrderByDescending(x => x.RatingAverage).ThenByDescending(x => x.FollowerCount),
             "followers" => scored.OrderByDescending(x => x.FollowerCount).ThenByDescending(x => x.RatingAverage),
             "completed_orders" => scored.OrderByDescending(x => x.CompletedOrdersCount).ThenByDescending(x => x.RatingAverage),
+            "most_artworks" => scored.OrderByDescending(x => x.ArtworkCount).ThenByDescending(x => x.FollowerCount).ThenByDescending(x => x.RatingAverage),
             "price_asc" => scored.OrderBy(x => x.MinServicePrice).ThenByDescending(x => x.MatchScore),
             _ => scored.OrderByDescending(x => x.MatchScore).ThenByDescending(x => x.RatingAverage)
         };
@@ -472,6 +480,7 @@ public sealed class SearchCreatorsTool(IApplicationDbContext db) : IAiTool
         decimal RatingAverage,
         int FollowerCount,
         int CompletedOrdersCount,
+        int ArtworkCount,
         decimal MinServicePrice,
         object Payload);
 
